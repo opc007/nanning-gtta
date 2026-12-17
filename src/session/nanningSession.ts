@@ -120,10 +120,15 @@ export class NanningSession {
     this.shops.setNightMarket(this.nightOpen);
     scenery.stalls.visible = this.nightOpen;
 
-    this.hud = new NnHUD(opts.container, city.zones, {
-      onBuy: (shop, itemId) => this.buy(shop, itemId),
-      onClose: () => this.hud.closePanel(),
-    });
+    this.hud = new NnHUD(
+      opts.container,
+      city.zones,
+      {
+        onBuy: (shop, itemId) => this.buy(shop, itemId),
+        onClose: () => this.hud.closePanel(),
+      },
+      opts.touch,
+    );
   }
 
   /** E at a shop opens the menu. Returns true when the key was consumed. */

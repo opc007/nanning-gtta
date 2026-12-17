@@ -69,6 +69,7 @@ export class NnHUD {
     container: HTMLElement,
     private readonly zones: AreaZone[],
     private readonly cb: NnHudCallbacks,
+    touch = false,
   ) {
     const root = document.createElement('div');
     root.style.cssText =
@@ -214,7 +215,8 @@ export class NnHUD {
     // The gta7 HUD's square map is a city map: on one 300 m street it is a
     // single grey line. This one is the street itself - shops, people, the
     // neighbours who owe you money, the cars, the cops, and where the job is.
-    this.radar = new NnMinimap();
+    this.radar = new NnMinimap(touch ? 128 : undefined);
+    if (touch) this.radar.canvas.style.bottom = '12px';
     root.appendChild(this.radar.canvas);
   }
 

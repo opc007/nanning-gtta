@@ -917,9 +917,13 @@ function update(dt: number): void {
     }
   }
 
-  if (radio) {
-    const step = controls.radioStep();
-    if (step !== 0) radio.step(step);
+  const radioStep = controls.radioStep();
+  if (radioStep !== 0) {
+    // The car radio only exists when ?radio=1 is on. Without it, the radio
+    // button on a touch screen belongs to the street station instead of
+    // doing nothing.
+    if (radio) radio.step(radioStep);
+    else nnRadio.cycle();
   }
   if (controls.radioChannelPressed()) nnRadio.cycle();
 

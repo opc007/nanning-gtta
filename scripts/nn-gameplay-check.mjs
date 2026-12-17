@@ -27,8 +27,7 @@ const b = await chromium.launch({
 const p = await b.newPage({ viewport: { width: 1280, height: 720 }, ignoreHTTPSErrors: true });
 p.setDefaultTimeout(300000);
 const errs = [];
-p.on('pageerror', (e) => errs.push(e.message.split('
-')[0]));
+p.on('pageerror', (e) => errs.push(String(e.message).slice(0, 160)));
 
 await p.goto(URL, { waitUntil: 'load' });
 await p.waitForTimeout(6000);
@@ -59,9 +58,11 @@ const before = await p.evaluate(() => {
   const n = window.__nn;
   const shop = n.shops.states.find((s) => !s.unit.nightOnly && !s.broken);
   const pl = n.player;
-  // Stand under the arcade, facing the shopfront.
-  pl.x = shop.unit.x - shop.unit.nx * 1.5;
-  pl.z = shop.unit.z - shop.unit.nz * 1.5;
+  // Stand under the arcade in front of the shop, facing it. The shop's
+  // normal points out at the street, so the player goes that way and looks
+  // back along it.
+  pl.x = shop.unit.x + shop.unit.nx * 1.5;
+  pl.z = shop.unit.z + shop.unit.nz * 1.5;
   pl.heading = Math.atan2(shop.unit.nz, -shop.unit.nx);
   return {
     id: shop.unit.id,
