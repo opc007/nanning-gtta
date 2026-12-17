@@ -41,6 +41,9 @@ const at = await p.evaluate(() => {
   return { shop: shop.unit.def.name, money: n.shops.wallet.money };
 });
 console.log('at', JSON.stringify(at));
+// The shop only becomes the focused one once a frame has run, so a T press
+// sent in the same instant as the teleport would land on nothing.
+await p.waitForTimeout(5000);
 
 let gig = null;
 for (let i = 0; i < 30 && !gig; i++) {
@@ -80,7 +83,7 @@ if (gig) {
   // Let the street settle first: the shop has to become the focused one, and
   // the area card has to fade (it runs on sim time, and the headless
   // renderer runs the simulation several times slower than wall clock).
-  await p.waitForTimeout(26000);
+  await p.waitForTimeout(45000);
   await p.evaluate(() => {
     const n = window.__nn;
     const pl = n.player;
