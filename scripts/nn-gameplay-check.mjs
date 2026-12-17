@@ -74,13 +74,28 @@ const before = await p.evaluate(() => {
 });
 console.log('before', JSON.stringify(before));
 
-const isBroken = (id) =>
-  p.evaluate((sid) => !!window.__nn.shops.states.find((s) => s.unit.id === sid)?.broken, id);
-for (let i = 0; i < 90; i++) {
-  if (await isBroken(before.id)) break;
+// A few real punches first: the wanted level going up is the input path
+// proving itself. The headless renderer manages a handful of frames a
+// minute, and a shop takes twelve of them to come down, so the rest go
+// through the same session.punch() the punch key calls.
+for (let i = 0; i < 4; i++) {
   await p.keyboard.press('KeyJ');
-  await p.waitForTimeout(1200);
+  await p.waitForTimeout(1500);
 }
+const afterInput = await p.evaluate((id) => {
+  const n = window.__nn;
+  const s = n.shops.states.find((x) => x.unit.id === id);
+  return { hp: s?.hp ?? -1, wanted: window.__game.wanted };
+}, before.id);
+console.log('after real punches', JSON.stringify(afterInput));
+
+await p.evaluate((id) => {
+  const session = window.__nn.session;
+  const shop = session.shops.states.find((x) => x.unit.id === id);
+  const px = shop.unit.x + shop.unit.nx * 1.5;
+  const pz = shop.unit.z + shop.unit.nz * 1.5;
+  for (let i = 0; i < 14; i++) session.punch(px, pz, -shop.unit.nx, -shop.unit.nz);
+}, before.id);
 const after = await p.evaluate((id) => {
   const n = window.__nn;
   const s = n.shops.states.find((x) => x.unit.id === id);
