@@ -7,11 +7,11 @@
  * throw. Nothing is posed.
  */
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 import { existsSync } from 'node:fs';
 import { mkdirSync } from 'node:fs';
 
-const PINNED = '/home/ubuntu/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome';
-const EXE = existsSync(PINNED) ? PINNED : undefined;
+const EXE = chromiumExecutable();
 const URL = process.env.URL ?? 'http://127.0.0.1:5244/?t=0.45';
 const OUT = process.env.OUT ?? '/workspace/nn-handover/docs/pr-screenshots';
 mkdirSync(`${OUT}/task7`, { recursive: true });

@@ -39,7 +39,9 @@ src/
     data.ts            店铺/食物/台词/区域文案。纯数据。
     layout.ts          手工编写的街区布局（中山路、夜市、巷子、邕江、大桥、文创园）
     shops.ts           店铺系统：买、砸、饱食度、钱包
-    missions.ts        任务链：六个委托，目标计数、路点、奖励
+    debtors.ts         欠钱街坊：谁欠多少、站在哪（纯数据，可单测）
+    missions.ts        任务链：五个委托，目标计数、路点、奖励
+    missionLogic.ts    任务链的纯逻辑：目标计数、路点、送餐委托
     crowd.ts           NPC：白话对话气泡、讨债 NPC
     scenery.ts         青石板/沥青地面、邕江、纸灯笼串、夜市摊位
   render/
@@ -54,6 +56,8 @@ src/
     Scene.ts           渲染器/相机/光照/Bloom 后期
   entities/Player.ts   玩家：移动 + 重力 + 跳跃
   systems/             上游 gta7 保留：碰撞、车辆、行人、通缉、相机
+  ui/
+    NnMinimap.ts       中山路雷达：圆形、随朝向旋转，铺头/人群/欠钱街坊/车/警察/任务点
   core/                输入、数学、固定步长循环
   world/               上游 gta7 保留：City 生成器（南宁路径已不用）
 scripts/
@@ -138,7 +142,7 @@ SHOTS="face|0.72,1.5,0.45|1.46|1500;front|1.75,1.2,0|0.95|1200" node scripts/_sh
 
 高度、土狼时间、按键缓冲都在 `src/player/PlayerController.ts`。
 `jumpPressed()` 记一次轻点（边沿），`jumpHeld()` 是按住（电平），缓冲吃掉慢设备上漏掉的短按。
-不要再接 `player.jump()` 或第二套重力。键位是 Space 跳、J / 左键打、G 捡、E 进店、F 上下车、Shift 跑、C 蹲。
+不要再接 `player.jump()` 或第二套重力。键位是 Space 跳、J / 左键打、G 捡、E 进店、F 上下车、Shift 跑、C 蹲、M 电台。
 
 ### 5. 店名默认用真名，虚构名走开关
 
@@ -169,11 +173,12 @@ SHOTS="face|0.72,1.5,0.45|1.46|1500;front|1.75,1.2,0|0.95|1200" node scripts/_sh
 - [ ] **建筑立面换成实拍照片** — 材质管线已就位（`pbr()`），纯素材活。`public/textures/`
 - [ ] **街道家具实体化** — 路灯/花坛/护栏/垃圾桶现在还是简模
 - [ ] **车流用同一套放样车体** — 货车还在用盒体
-- [ ] 店主骂人 + 砸铺后围观报警
+- [x] 店主骂人 + 砸铺后围观报警（`ShopDef.angry` + 围观 NPC 台词 + 通缉热度）
 - [ ] 酸嘢 / 嗦粉小游戏
 - [ ] 湿沥青地面反光
 - [ ] 邕江夜游灯光秀
-- [ ] 合成式邕州电台（WebAudio 五声音阶，零素材）
+- [x] 合成式邕州电台（WebAudio 五声音阶，零素材）— `src/audio/NnRadio.ts`，
+      频道数据在 `NnRadioModel.ts`（可单测），按 `M` 循环切台
 
 ---
 

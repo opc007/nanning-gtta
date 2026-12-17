@@ -11,6 +11,7 @@ import { AREAS, type AreaDef } from '../nanning/data';
 import type { ShopState, Wallet } from '../nanning/shops';
 import type { AreaZone } from '../nanning/layout';
 import type { Missions } from '../nanning/missions';
+import { NnMinimap, type RadarState } from './NnMinimap';
 
 const GOLD = '#ffd24a';
 const RED = '#ff5a4a';
@@ -50,6 +51,9 @@ export class NnHUD {
   private readonly wpEl: HTMLElement;
   private readonly wpArrow: HTMLElement;
   private readonly wpText: HTMLElement;
+  private readonly radar: NnMinimap;
+  private radarState: RadarState | null = null;
+  private clock = 0;
   private lastMissionSig = '';
 
   private openShop: ShopState | null = null;
@@ -198,10 +202,29 @@ export class NnHUD {
       `position:absolute;left:20px;bottom:96px;display:flex;align-items:center;gap:8px;` +
       `font-size:12px;${PANEL}padding:7px 12px;display:none;`;
     this.wpArrow = document.createElement('div');
+    // The glyph was missing: the arrow was an empty div that got rotated and
+    // showed nothing at all, so the job marker was a bare distance number.
+    this.wpArrow.textContent = '↑';
     this.wpArrow.style.cssText = `font-size:17px;color:${GOLD};line-height:1;`;
     this.wpText = document.createElement('div');
     this.wpEl.append(this.wpArrow, this.wpText);
     root.appendChild(this.wpEl);
+
+    // Radar, bottom centre.
+    // The gta7 HUD's square map is a city map: on one 300 m street it is a
+    // single grey line. This one is the street itself - shops, people, the
+    // neighbours who owe you money, the cars, the cops, and where the job is.
+    this.radar = new NnMinimap();
+    root.appendChild(this.radar.canvas);
+  }
+
+  /**
+   * Hand the radar a fresh picture of the street. The caller owns the data:
+   * the session knows the shops and the crowd, the game loop knows the cars
+   * and the wanted level.
+   */
+  setRadar(state: RadarState | null): void {
+    this.radarState = state;
   }
 
   /**
@@ -244,7 +267,11 @@ export class NnHUD {
     this.wpEl.style.display = 'flex';
     this.wpText.textContent = `${Math.round(dist)} m`;
     // Rotate the arrow by the bearing relative to where the camera is looking.
-    this.wpArrow.style.transform = `rotate(${(((relAngle - camYaw) * 180) / Math.PI).toFixed(0)}deg)`;
+    // The bearing arrives as a world angle measured clockwise from -Z, and the
+    // camera's own bearing is (90° - yaw) in the same convention, so what is
+    // left is the angle on screen: 0 straight ahead, +90° to the right.
+    const relative = relAngle - (Math.PI / 2 - camYaw);
+    this.wpArrow.style.transform = `rotate(${((relative * 180) / Math.PI).toFixed(0)}deg)`;
   }
 
   /** Hide every widget — used by the screenshot rig for clean portraits. */
@@ -252,7 +279,7 @@ export class NnHUD {
     for (const el of [this.walletBox ?? null, this.statEl, this.missionBox, this.wpEl, this.promptEl]) {
       if (el) el.style.visibility = on ? 'hidden' : '';
     }
-
+    this.radar.canvas.style.visibility = on ? 'hidden' : '';
   }
 
   get isPanelOpen(): boolean {
@@ -321,6 +348,8 @@ export class NnHUD {
   }
 
   update(dt: number, wallet: Wallet, px: number, pz: number, shop: ShopState | null): void {
+    this.clock += dt;
+    if (this.radarState) this.radar.draw(this.radarState, this.clock);
     const wasMoney = this.lastWallet?.money;
     this.lastWallet = wallet;
     if (this.openShop && wasMoney !== wallet.money) this.renderPanel(this.openShop);

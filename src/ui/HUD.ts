@@ -285,4 +285,15 @@ export class HUD {
   setBusted(on: boolean): void {
     this.bustedEl.style.display = on ? 'flex' : 'none';
   }
+
+  /**
+   * Show or hide the square city map.
+   *
+   * The Nanning street replaces it with a proper radar (see NnMinimap): the
+   * square map is drawn from city.roadCenters and city.buildings, which on
+   * one 300 m food street amounts to a single grey line.
+   */
+  setMapVisible(on: boolean): void {
+    this.mapCanvas.style.display = on ? '' : 'none';
+  }
 }

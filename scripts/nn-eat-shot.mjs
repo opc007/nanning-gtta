@@ -5,10 +5,10 @@
  * health number in the shot is the game's own arithmetic.
  */
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 
-const PINNED = '/home/ubuntu/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome';
-const EXE = existsSync(PINNED) ? PINNED : undefined;
+const EXE = chromiumExecutable();
 const URL = process.env.URL ?? 'http://127.0.0.1:5244/?t=0.45';
 const OUT = '/workspace/nn-handover/docs/pr-screenshots/task8';
 mkdirSync(OUT, { recursive: true });

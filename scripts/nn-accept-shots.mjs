@@ -9,6 +9,7 @@
  * ONLY=all        — full Issue #6 checklist
  */
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 import { execFileSync } from 'child_process';
 import { existsSync, mkdirSync, copyFileSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
@@ -17,8 +18,7 @@ const URL = process.env.URL ?? 'http://localhost:5244/?t=0.45&hud=0';
 const OUT = process.env.OUT_DIR ?? '/opt/cursor/artifacts';
 const MEDIA = process.env.MEDIA_DIR ?? '';
 const ONLY = (process.env.ONLY ?? 'all').toLowerCase();
-const PINNED = '/home/ubuntu/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome';
-const EXE = existsSync(PINNED) ? PINNED : undefined;
+const EXE = chromiumExecutable();
 
 mkdirSync(OUT, { recursive: true });
 if (MEDIA) mkdirSync(MEDIA, { recursive: true });

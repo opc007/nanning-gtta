@@ -11,13 +11,14 @@ import {
   MissionLog,
   anchorStreetMissions,
   tagForShop,
+  type DeliverySpec,
   type Mission,
   type MissionEvent,
   type ObjectiveKind,
 } from './missionLogic';
 import type { NanningCity } from './layout';
 
-export type { ObjectiveKind, Mission, MissionEvent };
+export type { ObjectiveKind, Mission, MissionEvent, DeliverySpec };
 export { tagForShop };
 
 export class Missions {
@@ -29,7 +30,7 @@ export class Missions {
     if (city) {
       anchorStreetMissions(
         this.log,
-        city.shops.map((s) => ({ x: s.x, z: s.z, kind: s.def.kind, nightOnly: s.nightOnly })),
+        city.shops.map((s) => ({ id: s.id, x: s.x, z: s.z, kind: s.def.kind, nightOnly: s.nightOnly })),
       );
     }
 
@@ -82,6 +83,32 @@ export class Missions {
 
   progress(): string {
     return this.log.progress();
+  }
+
+  /** Where the active job points, if it has a marker. */
+  waypoint(): { x: number; z: number } | null {
+    return this.log.waypoint();
+  }
+
+  /** Move a job's marker. The session uses it to follow a debtor around. */
+  setWaypoint(id: string, x: number, z: number): void {
+    this.log.setWaypoint(id, x, z);
+    this.syncMarker();
+  }
+
+  /** The delivery job in hand, if the active one has a delivery. */
+  delivery(): DeliverySpec | null {
+    return this.log.delivery();
+  }
+
+  /** The delivery spec of a named job. */
+  deliveryOf(id: string): DeliverySpec | null {
+    return this.log.deliveryOf(id);
+  }
+
+  /** The marker of a named job. */
+  waypointOf(id: string): { x: number; z: number } | null {
+    return this.log.waypointOf(id);
   }
 
   title(): string {
