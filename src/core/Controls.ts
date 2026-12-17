@@ -113,6 +113,11 @@ export class Controls {
     return key || tap || this.pad.wasPressed(GP.Y);
   }
 
+  /** T at a shop: take a delivery gig. */
+  gigPressed(): boolean {
+    return this.kb.wasPressed('KeyT');
+  }
+
   /**
    * Cycle the street radio station: off → 南宁民歌 → 骑楼老歌 → 夜市鼓点 → off.
    *

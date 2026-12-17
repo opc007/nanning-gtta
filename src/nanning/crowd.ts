@@ -649,6 +649,9 @@ export class Crowd {
     let bd = max * max;
     for (const t of this.talkers) {
       if (t.paid || !t.amount) continue;
+      // Someone on your shoulder, on the floor or swinging at you is not
+      // someone you can ask for money.
+      if (t.combat !== 'none') continue;
       const d = (t.x - px) ** 2 + (t.z - pz) ** 2;
       if (d < bd) {
         bd = d;

@@ -96,6 +96,13 @@ export class Missions {
     this.syncMarker();
   }
 
+  /** Drop a job that can no longer be done. */
+  skip(id: string): Mission | null {
+    const m = this.log.skip(id);
+    this.syncMarker();
+    return m;
+  }
+
   /** The delivery job in hand, if the active one has a delivery. */
   delivery(): DeliverySpec | null {
     return this.log.delivery();

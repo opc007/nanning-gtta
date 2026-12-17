@@ -16,6 +16,8 @@ import {
 } from '../nanning/layout';
 import { hourFromDay, nightMarketOpen } from '../nanning/clock';
 import { pickDebtors } from '../nanning/debtors';
+import { makeGig, type Gig } from '../nanning/gig';
+import { matchesShop } from '../nanning/missionLogic';
 import { addNanningScenery, updateNanningScenery, addBanyans, type BarrierSegment } from '../nanning/scenery';
 import { Shops, type ShopEvent, type ShopState } from '../nanning/shops';
 import { NnHUD } from '../ui/NnHUD';
@@ -75,6 +77,13 @@ export class NanningSession {
   readonly radarGeometry: RadarRect[];
   /** The delivery job in hand, if the player is carrying one. */
   delivery: { missionId: string; dropoffId: string; dropoffName: string; fee: number } | null = null;
+  /** A delivery gig taken on the side. Repeatable, and not part of the story. */
+  gig: Gig | null = null;
+  /** How many gigs have been delivered today. */
+  gigsDone = 0;
+
+  private gigSeed = 0;
+  private readonly gigBeacon: THREE.Group;
 
   private debtor: ReturnType<Crowd['nearestDebtor']> = null;
   private readonly barriers: BarrierSegment[];
@@ -116,6 +125,38 @@ export class NanningSession {
       opts.touch ? 8 : 16,
     );
     this.radarGeometry = this.buildRadarGeometry(city);
+
+    // The gig's drop-off marker: the job marker's ring and beam, in a
+    // different colour so two destinations are never confused.
+    this.gigBeacon = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.2, 1.7, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0x7fe3d4,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.22, 6, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x7fe3d4,
+        transparent: true,
+        opacity: 0.14,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    beam.position.y = 3;
+    this.gigBeacon.add(ring, beam);
+    this.gigBeacon.visible = false;
+    scene.add(this.gigBeacon);
     this.nightOpen = nightMarketOpen(hourFromDay(opts.timeOfDay));
     this.shops.setNightMarket(this.nightOpen);
     scenery.stalls.visible = this.nightOpen;
@@ -360,11 +401,16 @@ export class NanningSession {
     this.hud.update(dt, this.shops.wallet, px, pz, onFoot ? this.shops.focused : null);
     this.missions.render(timeOfDay * 40);
     this.hud.setMission(this.missions);
+    // The arrow and the distance follow whatever you are carrying: the gig
+    // while one is in hand, the job otherwise.
+    const tgt = this.target();
     this.hud.setWaypoint(
-      onFoot ? this.missions.distanceTo(px, pz) : Infinity,
-      this.missions.angleTo(px, pz),
+      onFoot && tgt ? Math.hypot(tgt.x - px, tgt.z - pz) : Infinity,
+      tgt ? Math.atan2(tgt.x - px, -(tgt.z - pz)) : 0,
       yaw,
     );
+    this.hud.setGig(this.gig ? `🛵 跑腿：送到 ${this.gig.dropoffName}　¥${this.gig.fee}` : null);
+    this.hud.setGigCount(this.gigsDone);
     this.debtor = onFoot ? this.crowd.nearestDebtor(px, pz) : null;
     // The 收数 job points at the nearest neighbour who still owes you money.
     const active = this.missions.active;
@@ -402,6 +448,88 @@ export class NanningSession {
     this.hud.toast(ev.text, ev.kind === 'broke' ? '#ff5a4a' : ev.kind === 'hit' ? '#ff8a5a' : '#2ee6a8');
     if (ev.loot) this.hud.toast(`抢到 ¥${ev.loot}`, '#ffd24a');
     if (ev.heat > 0) this.opts.onHeat(ev.heat);
+    if (ev.kind === 'broke') this.unblock();
+  }
+
+  /**
+   * Smashing shops can make a job impossible — three bowls of 老友粉 need
+   * three shops, and a street of wrecked shopfronts sells nothing. Rather
+   * than wedge the chain there, the job is dropped and the next one starts.
+   *
+   * Only drops when it is certainly impossible: the shops that are left of
+   * the kind an objective still needs are fewer than the objective needs.
+   */
+  private unblock(): void {
+    const m = this.missions.active;
+    if (!m) return;
+    for (const o of m.objectives) {
+      if (o.kind !== 'eat' && o.kind !== 'drink' && o.kind !== 'snack') continue;
+      const left = o.need - o.got;
+      if (left <= 0) continue;
+      const intact = this.shops.states.filter((s) => !s.broken && matchesShop(o, s.unit.def.kind)).length;
+      if (intact >= left) continue;
+      const dropped = this.missions.skip(m.id);
+      if (dropped) this.hud.toast(`「${dropped.title}」做唔成：铺头砸烂晒`, '#ff8a5a');
+      return;
+    }
+  }
+
+  /**
+   * Where the player should be heading: the gig's drop-off while one is in
+   * hand, otherwise the job's marker. The radar and the arrow both read this.
+   */
+  target(): { x: number; z: number } | null {
+    if (this.gig) {
+      const s = this.shops.states.find((x) => x.unit.id === this.gig?.dropoffId);
+      if (s) return { x: s.unit.x, z: s.unit.z };
+    }
+    return this.missions.waypoint();
+  }
+
+  /** T at a shop: take a delivery gig. */
+  gigPressed(): void {
+    if (this.gig) {
+      this.hud.toast('手上已经有单，送到先。', '#ff8a5a');
+      return;
+    }
+    const shop = this.shops.focused;
+    if (!shop) {
+      this.hud.toast('去铺头先按 T 接单。', '#f3ece0');
+      return;
+    }
+    if (shop.broken) {
+      this.hud.toast('铺都烂咗，边度有单接？', '#ff5a4a');
+      return;
+    }
+    const gig = makeGig(
+      this.shops.states.map((s) => ({
+        id: s.unit.id,
+        name: s.unit.def.name,
+        x: s.unit.x,
+        z: s.unit.z,
+        broken: s.broken,
+      })),
+      shop.unit.id,
+      this.gigSeed++,
+    );
+    if (!gig) {
+      this.hud.toast('街上面冇铺头接得单。', '#ff8a5a');
+      return;
+    }
+    this.gig = gig;
+    this.hud.toast(`接到跑腿单：送到 ${gig.dropoffName}（¥${gig.fee}）`, '#ffd24a');
+    this.syncBeacon();
+  }
+
+  private syncBeacon(): void {
+    const drop = this.gig ? this.shops.states.find((x) => x.unit.id === this.gig?.dropoffId) : null;
+    if (!drop) {
+      this.gigBeacon.visible = false;
+      return;
+    }
+    // Out in front of the shop, where you can see it from the street.
+    this.gigBeacon.position.set(drop.unit.x + drop.unit.nx * 2.2, 0, drop.unit.z + drop.unit.nz * 2.2);
+    this.gigBeacon.visible = true;
   }
 
   /**
@@ -412,6 +540,21 @@ export class NanningSession {
    * ticks the objective off. Anything else opens the shop panel as usual.
    */
   private handleDelivery(shop: ShopState): boolean {
+    // A wrecked shop takes no orders and hands none in.
+    if (shop.broken) return false;
+
+    // A gig in hand is paid first: it is the thing you are carrying.
+    if (this.gig && shop.unit.id === this.gig.dropoffId) {
+      const fee = this.gig.fee;
+      this.shops.wallet.money += fee;
+      this.shops.wallet.earned += fee;
+      this.gigsDone += 1;
+      this.hud.toast(`送到 ${shop.unit.def.name}，收咗 ¥${fee}`, '#2ee6a8');
+      this.gig = null;
+      this.syncBeacon();
+      return true;
+    }
+
     const spec = this.missions.delivery();
     if (!spec) return false;
 

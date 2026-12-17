@@ -926,6 +926,7 @@ function update(dt: number): void {
     else nnRadio.cycle();
   }
   if (controls.radioChannelPressed()) nnRadio.cycle();
+  if (controls.gigPressed()) session?.gigPressed();
 
   updateBusted(dt);
   // Pedestrians fear the CAR only (not the player on foot): proximity, or a fast
@@ -1440,7 +1441,7 @@ function radarState(): RadarState | null {
     heading: pose.heading,
     stars,
     blips,
-    waypoint: session.missions.waypoint(),
+    waypoint: session.target(),
     geometry: session.radarGeometry,
     time: performance.now() / 1000,
   };

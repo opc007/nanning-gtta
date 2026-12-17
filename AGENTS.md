@@ -40,6 +40,7 @@ src/
     layout.ts          手工编写的街区布局（中山路、夜市、巷子、邕江、大桥、文创园）
     shops.ts           店铺系统：买、砸、饱食度、钱包
     debtors.ts         欠钱街坊：谁欠多少、站在哪（纯数据，可单测）
+    gig.ts             跑腿接单：从哪间铺送到哪间铺、给多少钱（纯数据，可单测）
     missions.ts        任务链：五个委托，目标计数、路点、奖励
     missionLogic.ts    任务链的纯逻辑：目标计数、路点、送餐委托
     crowd.ts           NPC：白话对话气泡、讨债 NPC
@@ -142,7 +143,7 @@ SHOTS="face|0.72,1.5,0.45|1.46|1500;front|1.75,1.2,0|0.95|1200" node scripts/_sh
 
 高度、土狼时间、按键缓冲都在 `src/player/PlayerController.ts`。
 `jumpPressed()` 记一次轻点（边沿），`jumpHeld()` 是按住（电平），缓冲吃掉慢设备上漏掉的短按。
-不要再接 `player.jump()` 或第二套重力。键位是 Space 跳、J / 左键打、G 捡、E 进店、F 上下车、Shift 跑、C 蹲、M 电台。
+不要再接 `player.jump()` 或第二套重力。键位是 Space 跳、J / 左键打、G 捡、E 进店、F 上下车、Shift 跑、C 蹲、M 电台、T 跑腿接单。
 
 ### 5. 店名默认用真名，虚构名走开关
 

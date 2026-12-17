@@ -52,6 +52,8 @@ export class NnHUD {
   private readonly wpArrow: HTMLElement;
   private readonly wpText: HTMLElement;
   private readonly radar: NnMinimap;
+  private readonly gigEl: HTMLElement;
+  private gigCount = 0;
   private radarState: RadarState | null = null;
   private clock = 0;
   private lastMissionSig = '';
@@ -218,6 +220,28 @@ export class NnHUD {
     this.radar = new NnMinimap(touch ? 128 : undefined);
     if (touch) this.radar.canvas.style.bottom = '12px';
     root.appendChild(this.radar.canvas);
+
+    // ── The gig in hand, above the wallet ───────────────────────────────
+    this.gigEl = document.createElement('div');
+    this.gigEl.style.cssText =
+      `position:absolute;left:20px;bottom:166px;font-size:12px;letter-spacing:.5px;` +
+      `${PANEL}padding:7px 12px;display:none;color:#7fe3d4;`;
+    root.appendChild(this.gigEl);
+  }
+
+  /** How many gigs have been delivered. Shown with the other tallies. */
+  setGigCount(n: number): void {
+    this.gigCount = n;
+  }
+
+  /** The gig in hand, or null when there is none. */
+  setGig(text: string | null): void {
+    if (!text) {
+      this.gigEl.style.display = 'none';
+      return;
+    }
+    this.gigEl.style.display = 'block';
+    this.gigEl.textContent = text;
   }
 
   /**
@@ -278,7 +302,7 @@ export class NnHUD {
 
   /** Hide every widget — used by the screenshot rig for clean portraits. */
   setMuted(on: boolean): void {
-    for (const el of [this.walletBox ?? null, this.statEl, this.missionBox, this.wpEl, this.promptEl]) {
+    for (const el of [this.walletBox ?? null, this.statEl, this.missionBox, this.wpEl, this.promptEl, this.gigEl]) {
       if (el) el.style.visibility = on ? 'hidden' : '';
     }
     this.radar.canvas.style.visibility = on ? 'hidden' : '';
@@ -359,7 +383,8 @@ export class NnHUD {
     this.fillBar.style.width = `${Math.max(0, Math.min(100, wallet.satiety))}%`;
     this.statEl.innerHTML =
       `🍜 食过 <b>${wallet.eaten}</b> 样<br>` +
-      `🔨 砸烂 <b style="color:${RED}">${wallet.smashed}</b> 间铺`;
+      `🔨 砸烂 <b style="color:${RED}">${wallet.smashed}</b> 间铺<br>` +
+      `🛵 跑腿 <b>${this.gigCount}</b> 单`;
 
     if (this.openShop) {
       this.panelMoney.textContent = `你身上：¥ ${wallet.money}　｜　铺头状态：${

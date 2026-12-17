@@ -193,6 +193,19 @@ export class MissionLog {
     };
   }
 
+  /**
+   * Give up on a job that can no longer be done — every shop it needs has
+   * been smashed. No payout, and the chain moves on instead of wedging.
+   */
+  skip(id: string): Mission | null {
+    const m = this.missions.find((mission) => mission.id === id);
+    if (!m || this.completed.has(id)) return null;
+    this.completed.add(id);
+    this.resetCounters();
+    this.refresh();
+    return m;
+  }
+
   /** The delivery spec of the active job, if it has one. */
   delivery(): DeliverySpec | null {
     return this.active?.delivery ?? null;
