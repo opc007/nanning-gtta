@@ -1262,6 +1262,14 @@ declare global {
       /** Where the rider's body actually is, in world metres. A limb through
        *  the floor of a car is a number, not an opinion. */
       riderBox(): { min: [number, number, number]; max: [number, number, number] } | null;
+      audit(): {
+        name: string;
+        minY: number;
+        maxY: number;
+        offCentre: number;
+        x: number;
+        z: number;
+      }[];
       readonly interior: boolean;
       readonly camDist: number;
       readonly camBlocked: boolean;
@@ -1356,6 +1364,65 @@ window.__game = {
   interiorProps() {
     return interiors?.props() ?? [];
   },
+  /**
+   * Ground-contact audit: what is sunk into the road, what is floating, and
+   * what is drawn away from where the game thinks it is.
+   *
+   * Every vehicle, the player and every street neighbour, measured from the
+   * real world-space bounding box — the same numbers a pixel in a screenshot
+   * would show. Used by `scripts/nn-ground-audit.mjs`.
+   */
+  audit(): {
+    name: string;
+    minY: number;
+    maxY: number;
+    offCentre: number;
+    x: number;
+    z: number;
+  }[] {
+    const out: {
+      name: string;
+      minY: number;
+      maxY: number;
+      offCentre: number;
+      x: number;
+      z: number;
+    }[] = [];
+    const box = new THREE.Box3();
+    const local = new THREE.Box3();
+    const inv = new THREE.Matrix4();
+    const add = (name: string, obj: THREE.Object3D, x: number, z: number): void => {
+      obj.updateMatrixWorld(true);
+      box.setFromObject(obj);
+      if (box.isEmpty()) return;
+      // The model's own centring, measured in the group's own frame: a car
+      // that is simply driving is drawn a frame behind its physics, and that
+      // is interpolation, not a model drawn away from its collision box.
+      inv.copy(obj.matrixWorld).invert();
+      local.copy(box).applyMatrix4(inv);
+      const cx = (local.min.x + local.max.x) / 2;
+      const cz = (local.min.z + local.max.z) / 2;
+      out.push({
+        name,
+        minY: +box.min.y.toFixed(3),
+        maxY: +box.max.y.toFixed(3),
+        offCentre: +Math.hypot(cx, cz).toFixed(3),
+        x: +x.toFixed(2),
+        z: +z.toFixed(2),
+      });
+    };
+    const cars = (vehicles as unknown as {
+      cars: { group: THREE.Group; profile: { id: string }; active: boolean; x: number; z: number }[];
+    }).cars;
+    for (const c of cars) {
+      if (!c.active) continue;
+      add(`vehicle:${c.profile.id}`, c.group, c.x, c.z);
+    }
+    add('player', avatar, player.x, player.z);
+    session?.crowd.talkers.forEach((t, i) => add(`npc:${i}${t.name ? ':' + t.name : ''}`, t.group, t.x, t.z));
+    return out;
+  },
+
   riderBox() {
     const root = clipRig?.group;
     if (!root) return null;
