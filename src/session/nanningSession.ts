@@ -5,11 +5,23 @@
  */
 
 import * as THREE from 'three';
-import type { NanningCity } from '../nanning/layout';
+import {
+  MINZU_Z,
+  SHOP_BACK,
+  STREET_HALF,
+  STREET_Z0,
+  STREET_Z1,
+  TAOYUAN_Z,
+  type NanningCity,
+} from '../nanning/layout';
 import { hourFromDay, nightMarketOpen } from '../nanning/clock';
+import { pickDebtors } from '../nanning/debtors';
+import { makeGig, type Gig } from '../nanning/gig';
+import { matchesShop } from '../nanning/missionLogic';
 import { addNanningScenery, updateNanningScenery, addBanyans, type BarrierSegment } from '../nanning/scenery';
 import { Shops, type ShopEvent, type ShopState } from '../nanning/shops';
 import { NnHUD } from '../ui/NnHUD';
+import type { RadarRect } from '../ui/NnMinimap';
 import { Missions, tagForShop } from '../nanning/missions';
 import { Crowd } from '../nanning/crowd';
 import {
@@ -46,6 +58,10 @@ export interface NanningSessionOptions {
 
 /** Below this a vehicle nudges the railing; above it, the bay comes down. */
 const RAM_SPEED = 6.5;
+/** What the courier is paid for a delivery. */
+const DELIVERY_FEE = 40;
+/** How many neighbours owe you money on a fresh street. */
+const DEBTOR_COUNT = 4;
 /** How far ahead of the car a bay is tested for the ram. */
 const RAM_REACH = 2.6;
 
@@ -57,6 +73,17 @@ export class NanningSession {
   readonly district: ModernDistrict;
   readonly camBlockers: { x: number; z: number; r: number }[];
   nightOpen: boolean;
+  /** The street drawn as flat shapes, for the radar. */
+  readonly radarGeometry: RadarRect[];
+  /** The delivery job in hand, if the player is carrying one. */
+  delivery: { missionId: string; dropoffId: string; dropoffName: string; fee: number } | null = null;
+  /** A delivery gig taken on the side. Repeatable, and not part of the story. */
+  gig: Gig | null = null;
+  /** How many gigs have been delivered today. */
+  gigsDone = 0;
+
+  private gigSeed = 0;
+  private readonly gigBeacon: THREE.Group;
 
   private debtor: ReturnType<Crowd['nearestDebtor']> = null;
   private readonly barriers: BarrierSegment[];
@@ -89,15 +116,60 @@ export class NanningSession {
 
     this.shops = new Shops(city, district, scene);
     this.missions = new Missions(scene, city);
-    this.crowd = new Crowd(scene, [], opts.touch ? 8 : 16);
+    // The crowd used to be built with an empty target list, so the neighbours
+    // who owe you money were never actually on the street — the whole 收数
+    // verb was dead code. They are on it now, and the radar can find them.
+    this.crowd = new Crowd(
+      scene,
+      pickDebtors(city.shops, seed, DEBTOR_COUNT),
+      opts.touch ? 8 : 16,
+    );
+    this.radarGeometry = this.buildRadarGeometry(city);
+
+    // The gig's drop-off marker: the job marker's ring and beam, in a
+    // different colour so two destinations are never confused.
+    this.gigBeacon = new THREE.Group();
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(1.2, 1.7, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0x7fe3d4,
+        transparent: true,
+        opacity: 0.85,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.08;
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.22, 0.22, 6, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x7fe3d4,
+        transparent: true,
+        opacity: 0.14,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    beam.position.y = 3;
+    this.gigBeacon.add(ring, beam);
+    this.gigBeacon.visible = false;
+    scene.add(this.gigBeacon);
     this.nightOpen = nightMarketOpen(hourFromDay(opts.timeOfDay));
     this.shops.setNightMarket(this.nightOpen);
     scenery.stalls.visible = this.nightOpen;
 
-    this.hud = new NnHUD(opts.container, city.zones, {
-      onBuy: (shop, itemId) => this.buy(shop, itemId),
-      onClose: () => this.hud.closePanel(),
-    });
+    this.hud = new NnHUD(
+      opts.container,
+      city.zones,
+      {
+        onBuy: (shop, itemId) => this.buy(shop, itemId),
+        onClose: () => this.hud.closePanel(),
+      },
+      opts.touch,
+    );
   }
 
   /** E at a shop opens the menu. Returns true when the key was consumed. */
@@ -106,20 +178,28 @@ export class NanningSession {
       this.hud.closePanel();
       return true;
     }
-    if (onFoot && this.shops.focused) {
-      this.hud.togglePanel(this.shops.focused);
-      return true;
-    }
+    // A neighbour who owes you money is a person standing in front of you,
+    // and a person outranks the shopfront behind them. The other way round
+    // the 收数 job could never be finished: the debtors stand a few metres
+    // off the shop they came out of, which is inside the shop's own reach.
     if (onFoot && this.debtor) {
       const who = this.debtor;
       const got = this.crowd.collect(who);
       if (got > 0) {
         this.shops.wallet.money += got;
+        this.shops.wallet.earned += got;
         this.hud.toast(`收到 ${who.name} 嘅 ¥${got}`, '#ffd24a');
         const payout = this.missions.feed({ kind: 'talk', debt: 1 });
         if (payout) this.opts.onPayout(payout);
       }
       this.debtor = null;
+      return true;
+    }
+    if (onFoot && this.shops.focused) {
+      // A delivery job outranks the shop panel: E at the shop takes the job,
+      // E at the drop-off hands it in.
+      if (this.handleDelivery(this.shops.focused)) return true;
+      this.hud.togglePanel(this.shops.focused);
       return true;
     }
     return false;
@@ -321,12 +401,23 @@ export class NanningSession {
     this.hud.update(dt, this.shops.wallet, px, pz, onFoot ? this.shops.focused : null);
     this.missions.render(timeOfDay * 40);
     this.hud.setMission(this.missions);
+    // The arrow and the distance follow whatever you are carrying: the gig
+    // while one is in hand, the job otherwise.
+    const tgt = this.target();
     this.hud.setWaypoint(
-      onFoot ? this.missions.distanceTo(px, pz) : Infinity,
-      this.missions.angleTo(px, pz),
+      onFoot && tgt ? Math.hypot(tgt.x - px, tgt.z - pz) : Infinity,
+      tgt ? Math.atan2(tgt.x - px, -(tgt.z - pz)) : 0,
       yaw,
     );
+    this.hud.setGig(this.gig ? `🛵 跑腿：送到 ${this.gig.dropoffName}　¥${this.gig.fee}` : null);
+    this.hud.setGigCount(this.gigsDone);
     this.debtor = onFoot ? this.crowd.nearestDebtor(px, pz) : null;
+    // The 收数 job points at the nearest neighbour who still owes you money.
+    const active = this.missions.active;
+    if (active && active.objectives.some((o) => o.kind === 'talk')) {
+      const debtor = this.crowd.nearestDebtor(px, pz, 400);
+      if (debtor) this.missions.setWaypoint(active.id, debtor.x, debtor.z);
+    }
     this.crowd.update(dt, px, pz, heat, this.shops.wallet.smashed, heading);
   }
 
@@ -355,6 +446,162 @@ export class NanningSession {
 
   private note(ev: ShopEvent): void {
     this.hud.toast(ev.text, ev.kind === 'broke' ? '#ff5a4a' : ev.kind === 'hit' ? '#ff8a5a' : '#2ee6a8');
+    if (ev.loot) this.hud.toast(`抢到 ¥${ev.loot}`, '#ffd24a');
     if (ev.heat > 0) this.opts.onHeat(ev.heat);
+    if (ev.kind === 'broke') this.unblock();
+  }
+
+  /**
+   * Smashing shops can make a job impossible — three bowls of 老友粉 need
+   * three shops, and a street of wrecked shopfronts sells nothing. Rather
+   * than wedge the chain there, the job is dropped and the next one starts.
+   *
+   * Only drops when it is certainly impossible: the shops that are left of
+   * the kind an objective still needs are fewer than the objective needs.
+   */
+  private unblock(): void {
+    const m = this.missions.active;
+    if (!m) return;
+    for (const o of m.objectives) {
+      if (o.kind !== 'eat' && o.kind !== 'drink' && o.kind !== 'snack') continue;
+      const left = o.need - o.got;
+      if (left <= 0) continue;
+      const intact = this.shops.states.filter((s) => !s.broken && matchesShop(o, s.unit.def.kind)).length;
+      if (intact >= left) continue;
+      const dropped = this.missions.skip(m.id);
+      if (dropped) this.hud.toast(`「${dropped.title}」做唔成：铺头砸烂晒`, '#ff8a5a');
+      return;
+    }
+  }
+
+  /**
+   * Where the player should be heading: the gig's drop-off while one is in
+   * hand, otherwise the job's marker. The radar and the arrow both read this.
+   */
+  target(): { x: number; z: number } | null {
+    if (this.gig) {
+      const s = this.shops.states.find((x) => x.unit.id === this.gig?.dropoffId);
+      if (s) return { x: s.unit.x, z: s.unit.z };
+    }
+    return this.missions.waypoint();
+  }
+
+  /** T at a shop: take a delivery gig. */
+  gigPressed(): void {
+    if (this.gig) {
+      this.hud.toast('手上已经有单，送到先。', '#ff8a5a');
+      return;
+    }
+    const shop = this.shops.focused;
+    if (!shop) {
+      this.hud.toast('去铺头先按 T 接单。', '#f3ece0');
+      return;
+    }
+    if (shop.broken) {
+      this.hud.toast('铺都烂咗，边度有单接？', '#ff5a4a');
+      return;
+    }
+    const gig = makeGig(
+      this.shops.states.map((s) => ({
+        id: s.unit.id,
+        name: s.unit.def.name,
+        x: s.unit.x,
+        z: s.unit.z,
+        broken: s.broken,
+      })),
+      shop.unit.id,
+      this.gigSeed++,
+    );
+    if (!gig) {
+      this.hud.toast('街上面冇铺头接得单。', '#ff8a5a');
+      return;
+    }
+    this.gig = gig;
+    this.hud.toast(`接到跑腿单：送到 ${gig.dropoffName}（¥${gig.fee}）`, '#ffd24a');
+    this.syncBeacon();
+  }
+
+  private syncBeacon(): void {
+    const drop = this.gig ? this.shops.states.find((x) => x.unit.id === this.gig?.dropoffId) : null;
+    if (!drop) {
+      this.gigBeacon.visible = false;
+      return;
+    }
+    // Out in front of the shop, where you can see it from the street.
+    this.gigBeacon.position.set(drop.unit.x + drop.unit.nx * 2.2, 0, drop.unit.z + drop.unit.nz * 2.2);
+    this.gigBeacon.visible = true;
+  }
+
+  /**
+   * The delivery job: take it at one shop, hand it in at another.
+   *
+   * E does both. At the pickup it takes the order and swings the waypoint
+   * to the drop-off; at the drop-off it hands the bag over, pays the fee and
+   * ticks the objective off. Anything else opens the shop panel as usual.
+   */
+  private handleDelivery(shop: ShopState): boolean {
+    // A wrecked shop takes no orders and hands none in.
+    if (shop.broken) return false;
+
+    // A gig in hand is paid first: it is the thing you are carrying.
+    if (this.gig && shop.unit.id === this.gig.dropoffId) {
+      const fee = this.gig.fee;
+      this.shops.wallet.money += fee;
+      this.shops.wallet.earned += fee;
+      this.gigsDone += 1;
+      this.hud.toast(`送到 ${shop.unit.def.name}，收咗 ¥${fee}`, '#2ee6a8');
+      this.gig = null;
+      this.syncBeacon();
+      return true;
+    }
+
+    const spec = this.missions.delivery();
+    if (!spec) return false;
+
+    if (this.delivery) {
+      if (shop.unit.id !== this.delivery.dropoffId) return false;
+      const fee = this.delivery.fee;
+      this.shops.wallet.money += fee;
+      this.shops.wallet.earned += fee;
+      this.hud.toast(`送到 ${shop.unit.def.name}，收咗 ¥${fee}`, '#2ee6a8');
+      this.delivery = null;
+      const payout = this.missions.feed({ kind: 'deliver', shopId: shop.unit.id });
+      if (payout) this.opts.onPayout(payout);
+      return true;
+    }
+
+    if (!spec.pickupShopId || shop.unit.id !== spec.pickupShopId) return false;
+    const mission = this.missions.active;
+    const dropoff = this.shops.states.find((s) => s.unit.id === spec.dropoffShopId);
+    if (!mission || !dropoff) return false;
+    this.delivery = {
+      missionId: mission.id,
+      dropoffId: dropoff.unit.id,
+      dropoffName: dropoff.unit.def.name,
+      fee: DELIVERY_FEE,
+    };
+    this.missions.setWaypoint(mission.id, dropoff.unit.x, dropoff.unit.z);
+    this.hud.toast(`接到单：送到 ${dropoff.unit.def.name}（¥${DELIVERY_FEE}）`, '#ffd24a');
+    return true;
+  }
+
+  /**
+   * The street as flat shapes, for the radar.
+   *
+   * The carriageway, the two rows of 骑楼 shopfronts, the dead-end alley and
+   * the two cross roads at the ends of the street. Drawn from the layout
+   * constants, so it cannot drift away from the street that is actually
+   * there.
+   */
+  private buildRadarGeometry(city: NanningCity): RadarRect[] {
+    const alley = city.alley;
+    return [
+      { minX: -STREET_HALF, maxX: STREET_HALF, minZ: STREET_Z0, maxZ: STREET_Z1, tone: 'road' },
+      { minX: -SHOP_BACK, maxX: -STREET_HALF, minZ: STREET_Z0, maxZ: STREET_Z1, tone: 'block' },
+      { minX: STREET_HALF, maxX: SHOP_BACK, minZ: STREET_Z0, maxZ: STREET_Z1, tone: 'block' },
+      { minX: alley.minX, maxX: alley.maxX, minZ: alley.minZ, maxZ: alley.maxZ, tone: 'alley' },
+      { minX: -24, maxX: 24, minZ: MINZU_Z - 8, maxZ: MINZU_Z + 8, tone: 'road' },
+      { minX: -24, maxX: 24, minZ: TAOYUAN_Z - 8, maxZ: TAOYUAN_Z + 8, tone: 'road' },
+    ];
   }
 }

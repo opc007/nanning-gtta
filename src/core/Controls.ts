@@ -113,6 +113,20 @@ export class Controls {
     return key || tap || this.pad.wasPressed(GP.Y);
   }
 
+  /** T at a shop: take a delivery gig. */
+  gigPressed(): boolean {
+    return this.kb.wasPressed('KeyT');
+  }
+
+  /**
+   * Cycle the street radio station: off → 南宁民歌 → 骑楼老歌 → 夜市鼓点 → off.
+   *
+   * M, because the bracket keys already belong to the car radio tuner.
+   */
+  radioChannelPressed(): boolean {
+    return this.kb.wasPressed('KeyM');
+  }
+
   /** Radio tuner step this frame: +1 next station, -1 previous, 0 none. */
   radioStep(): number {
     const next = this.kb.wasPressed('BracketRight');

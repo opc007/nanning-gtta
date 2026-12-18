@@ -4,6 +4,7 @@ import { generateNanningCity, type NanningCity } from './nanning/layout';
 import { SHOPS, STALLS } from './nanning/data';
 import { displayShopName, shopNameModeFrom } from './nanning/shopNames';
 import { NanningSession } from './session/nanningSession';
+import { RADAR_METRES, type RadarBlip, type RadarState } from './ui/NnMinimap';
 import { createClipCharacter, type ClipCharacter } from './characters/clipRig';
 import { buildCharacter } from './characters/buildCharacter';
 import { PROTAGONIST } from './characters/protagonist';
@@ -31,6 +32,7 @@ import { GameLoop } from './core/GameLoop';
 import { loadOptions, saveOptions, qualityPixelRatio, type GameOptions } from './core/options';
 import { lerp, angleLerp, angleDelta, starsFromHeat, daylightFactor } from './core/math';
 import { Radio } from './audio/Radio';
+import { NnRadio } from './audio/NnRadio';
 import { Sfx } from './audio/Sfx';
 import { toMph, type VehicleInput } from './vehicles/VehicleModel';
 import { preloadPolyEbike } from './render/polyProps';
@@ -207,6 +209,10 @@ if (heroFill) env.scene.add(heroFill);
 // Sfx is constructed here so the street session can blip on a purchase. The
 // audio context itself still resumes on the first gesture.
 const sfx = new Sfx();
+// 邕州电台 — our own station, synthesized from oscillators. Nothing is
+// streamed and nothing is hot-linked: it is the same audio budget as the
+// sound effects, just slower.
+const nnRadio = new NnRadio();
 
 // The street session is built after the scene exists. `completeMission` is a
 // function declaration, so the payout callback can close over it.
@@ -330,6 +336,9 @@ peds.onFightStart = () => {
 };
 
 const hud = new HUD(container, city, touch, streaming);
+// On the food street the square city map is replaced by the Nanning radar
+// (see NnMinimap): one 300 m street is a single grey line on that map.
+if (nanning) hud.setMapVisible(false);
 
 let touchRoot: HTMLElement | undefined;
 if (touch) {
@@ -908,10 +917,16 @@ function update(dt: number): void {
     }
   }
 
-  if (radio) {
-    const step = controls.radioStep();
-    if (step !== 0) radio.step(step);
+  const radioStep = controls.radioStep();
+  if (radioStep !== 0) {
+    // The car radio only exists when ?radio=1 is on. Without it, the radio
+    // button on a touch screen belongs to the street station instead of
+    // doing nothing.
+    if (radio) radio.step(radioStep);
+    else nnRadio.cycle();
   }
+  if (controls.radioChannelPressed()) nnRadio.cycle();
+  if (controls.gigPressed()) session?.gigPressed();
 
   updateBusted(dt);
   // Pedestrians fear the CAR only (not the player on foot): proximity, or a fast
@@ -1140,7 +1155,10 @@ function render(alpha: number, frameDt: number): void {
   if (HUD_ON) hud.setCarName(mode === 'driving' ? vehicles.playerCarName() : null);
   // Radio readout is a dashboard thing — only show it while driving (the audio
   // itself still fades out with distance as you walk away).
-  if (HUD_ON) hud.setRadio(mode === 'driving' ? (radio ? radio.label() : '📻 OFF') : '');
+  // The car radio label belongs to the car; the street station shows on foot.
+  const radioLabel =
+    mode === 'driving' ? (radio ? radio.label() : '📻 OFF') : nnRadio.isOn ? nnRadio.label() : '';
+  if (HUD_ON) hud.setRadio(radioLabel);
   if (HUD_ON) hud.setWanted(stars, wantedCooling);
   if (HUD_ON) hud.setClock(timeOfDay);
   if (HUD_ON) hud.setBusted(busted);
@@ -1151,6 +1169,7 @@ function render(alpha: number, frameDt: number): void {
       follow.yaw, env.scene, daylightFactor(timeOfDay), player.heading,
     );
     session.render(env.camera);
+    if (HUD_ON) session.hud.setRadar(radarState());
     const nearCar = mode === 'foot' && vehicles.nearest(player.x, player.z, ENTER_DISTANCE) >= 0;
     session.hud.setMountHint(nearCar);
     const sprinting = mode === 'foot' && controls.sprint(true) && player.speed > 0.4;
@@ -1216,6 +1235,13 @@ declare global {
       readonly busted: boolean;
       readonly runOverCount: number;
       readonly radioLabel: string;
+      readonly streetRadio: {
+        on: boolean;
+        label: string;
+        channel: string | null;
+        cycles: number;
+        context: string;
+      };
       readonly wanted: number;
       readonly wantedCooling: boolean;
       readonly police: number;
@@ -1236,6 +1262,14 @@ declare global {
       /** Where the rider's body actually is, in world metres. A limb through
        *  the floor of a car is a number, not an opinion. */
       riderBox(): { min: [number, number, number]; max: [number, number, number] } | null;
+      audit(): {
+        name: string;
+        minY: number;
+        maxY: number;
+        offCentre: number;
+        x: number;
+        z: number;
+      }[];
       readonly interior: boolean;
       readonly camDist: number;
       readonly camBlocked: boolean;
@@ -1264,6 +1298,16 @@ window.__game = {
   },
   get radioLabel() {
     return radio ? radio.label() : '📻 OFF';
+  },
+  /** The street station, which is ours: synthesized, never streamed. */
+  get streetRadio() {
+    return {
+      on: nnRadio.isOn,
+      label: nnRadio.label(),
+      channel: nnRadio.channel?.name ?? null,
+      cycles: nnRadio.cycles,
+      context: nnRadio.contextState,
+    };
   },
   get wanted() {
     return stars;
@@ -1320,6 +1364,65 @@ window.__game = {
   interiorProps() {
     return interiors?.props() ?? [];
   },
+  /**
+   * Ground-contact audit: what is sunk into the road, what is floating, and
+   * what is drawn away from where the game thinks it is.
+   *
+   * Every vehicle, the player and every street neighbour, measured from the
+   * real world-space bounding box — the same numbers a pixel in a screenshot
+   * would show. Used by `scripts/nn-ground-audit.mjs`.
+   */
+  audit(): {
+    name: string;
+    minY: number;
+    maxY: number;
+    offCentre: number;
+    x: number;
+    z: number;
+  }[] {
+    const out: {
+      name: string;
+      minY: number;
+      maxY: number;
+      offCentre: number;
+      x: number;
+      z: number;
+    }[] = [];
+    const box = new THREE.Box3();
+    const local = new THREE.Box3();
+    const inv = new THREE.Matrix4();
+    const add = (name: string, obj: THREE.Object3D, x: number, z: number): void => {
+      obj.updateMatrixWorld(true);
+      box.setFromObject(obj);
+      if (box.isEmpty()) return;
+      // The model's own centring, measured in the group's own frame: a car
+      // that is simply driving is drawn a frame behind its physics, and that
+      // is interpolation, not a model drawn away from its collision box.
+      inv.copy(obj.matrixWorld).invert();
+      local.copy(box).applyMatrix4(inv);
+      const cx = (local.min.x + local.max.x) / 2;
+      const cz = (local.min.z + local.max.z) / 2;
+      out.push({
+        name,
+        minY: +box.min.y.toFixed(3),
+        maxY: +box.max.y.toFixed(3),
+        offCentre: +Math.hypot(cx, cz).toFixed(3),
+        x: +x.toFixed(2),
+        z: +z.toFixed(2),
+      });
+    };
+    const cars = (vehicles as unknown as {
+      cars: { group: THREE.Group; profile: { id: string }; active: boolean; x: number; z: number }[];
+    }).cars;
+    for (const c of cars) {
+      if (!c.active) continue;
+      add(`vehicle:${c.profile.id}`, c.group, c.x, c.z);
+    }
+    add('player', avatar, player.x, player.z);
+    session?.crowd.talkers.forEach((t, i) => add(`npc:${i}${t.name ? ':' + t.name : ''}`, t.group, t.x, t.z));
+    return out;
+  },
+
   riderBox() {
     const root = clipRig?.group;
     if (!root) return null;
@@ -1355,10 +1458,60 @@ window.__game = {
 };
 
 function completeMission(p: { title: string; reward: number; line: string }): void {
-  if (session && p.reward > 0) session.shops.wallet.money += p.reward;
+  if (session && p.reward > 0) {
+    session.shops.wallet.money += p.reward;
+    session.shops.wallet.earned += p.reward;
+  }
   session?.hud.toast(`✅ ${p.title}  完成！${p.reward > 0 ? ` +¥${p.reward}` : ''}`, '#2ee6a8');
   session?.hud.toast(p.line, '#ffd24a');
   sfx?.enterCar();
+}
+
+/**
+ * The radar's picture of the street.
+ *
+ * The session knows the shops and the crowd; the game loop knows the cars and
+ * the wanted level. The radar is the one place the two have to meet.
+ */
+function radarState(): RadarState | null {
+  if (!session || !nanning) return null;
+  const pose =
+    mode === 'driving'
+      ? vehicles.playerPose()
+      : { x: player.x, z: player.z, heading: player.heading };
+  if (!pose) return null;
+
+  // Only what the radar can actually reach. Sixty shopfronts on a 300 m
+  // street is a lot of blips to build every frame for a 168 px dish.
+  const reach = RADAR_METRES * 1.3;
+  const blips: RadarBlip[] = [];
+  for (const s of session.shops.states) {
+    if (Math.hypot(s.unit.x - pose.x, s.unit.z - pose.z) > reach) continue;
+    const kind = s.broken ? 'shopBroken' : s.unit.nightOnly ? 'stall' : 'shop';
+    blips.push({ x: s.unit.x, z: s.unit.z, kind });
+  }
+  for (const t of session.crowd.talkers) {
+    if (Math.hypot(t.x - pose.x, t.z - pose.z) > reach) continue;
+    blips.push({ x: t.x, z: t.z, kind: t.amount ? 'debtor' : 'person' });
+  }
+  for (const c of vehicles.carStates()) {
+    // 'parked' includes the car you are sitting in — the player marker is
+    // already drawn there.
+    if (!c.active || c.role !== 'ai' && c.role !== 'police') continue;
+    if (Math.hypot(c.x - pose.x, c.z - pose.z) > reach) continue;
+    blips.push({ x: c.x, z: c.z, kind: c.role === 'police' ? 'police' : 'car', heading: c.heading });
+  }
+
+  return {
+    x: pose.x,
+    z: pose.z,
+    heading: pose.heading,
+    stars,
+    blips,
+    waypoint: session.target(),
+    geometry: session.radarGeometry,
+    time: performance.now() / 1000,
+  };
 }
 
 const loop = new GameLoop(update, render);
@@ -1378,6 +1531,7 @@ let onQualityChanged: (() => void) | null = null;
 function applyOptions(opts: GameOptions): void {
   sfx.setMasterVolume(opts.masterVolume);
   radio?.setMasterVolume(opts.masterVolume);
+  nnRadio.setMasterVolume(opts.masterVolume);
   adaptiveCap = qualityPixelRatio(opts.quality);
   env.renderer.setPixelRatio(Math.min(window.devicePixelRatio, adaptiveCap));
   dayLength = opts.dayLength;

@@ -5,10 +5,10 @@
  * and a column in front of the scooter reads as the scooter being inside it.
  */
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 
-const PINNED = '/home/ubuntu/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome';
-const EXE = existsSync(PINNED) ? PINNED : undefined;
+const EXE = chromiumExecutable();
 const URL = process.env.URL ?? 'http://127.0.0.1:5244/?t=0.79';
 const OUT = process.env.OUT ?? '/workspace/nn-handover/docs/pr-screenshots/task6';
 mkdirSync(OUT, { recursive: true });

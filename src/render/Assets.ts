@@ -315,7 +315,17 @@ export function makeEbike(color: number, shape: CarShape = EBIKE_SHAPE): CarMesh
       });
       mesh.material = Array.isArray(mesh.material) ? next : next[0];
     });
-    return { group: poly, steerWheels: [] };
+    // The template carries its own ground alignment and centring in its
+    // position: `prepareEbike` shifts it so the wheels sit on y=0 and the
+    // frame is centred on XZ. The vehicle system positions whatever group it
+    // is handed with `group.position.set(x, 0, z)`, which threw that
+    // alignment away — every scooter on the street had its wheels under the
+    // road and its frame off-centre from its own collision box. So the clone
+    // goes inside a wrapper the game can move freely, the way a car's body
+    // already does.
+    const group = new THREE.Group();
+    group.add(poly);
+    return { group, steerWheels: [] };
   }
   const group = new THREE.Group();
   const hl = shape.length / 2;

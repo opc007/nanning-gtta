@@ -204,7 +204,7 @@ describe('street missions', () => {
     const log = new MissionLog();
     anchorStreetMissions(
       log,
-      city.shops.map((s) => ({ x: s.x, z: s.z, kind: s.def.kind, nightOnly: s.nightOnly })),
+      city.shops.map((s) => ({ id: s.id, x: s.x, z: s.z, kind: s.def.kind, nightOnly: s.nightOnly })),
     );
     const buy = (kind: string, n: number): void => {
       const found = city.shops.filter((s) => s.def.kind === kind && !s.nightOnly);
@@ -221,6 +221,15 @@ describe('street missions', () => {
     buy('grill', 2);
     buy('tea', 1);
     expect(log.completed.has('m3')).toBe(true);
+    // The chain does not stop at the food: 收数, then 送餐.
+    expect(log.active?.id).toBe('m4');
+    log.feed({ kind: 'talk', debt: 1 });
+    log.feed({ kind: 'talk', debt: 1 });
+    log.feed({ kind: 'talk', debt: 1 });
+    expect(log.completed.has('m4')).toBe(true);
+    expect(log.active?.id).toBe('m5');
+    log.feed({ kind: 'deliver', shopId: 'anywhere' });
+    expect(log.completed.has('m5')).toBe(true);
     expect(log.active).toBeNull();
     const wp = log.waypoint();
     expect(wp).toBeNull();
