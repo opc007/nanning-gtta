@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { DEFAULT_CITY, type City } from './world/City';
-import { generateNanningCity, type NanningCity } from './nanning/layout';
+import { carriagewayClamp, generateNanningCity, streetFloorAt, type NanningCity } from './nanning/layout';
 import { SHOPS, STALLS } from './nanning/data';
 import { displayShopName, shopNameModeFrom } from './nanning/shopNames';
 import { NanningSession } from './session/nanningSession';
+import { RADAR_METRES, type RadarBlip, type RadarState } from './ui/NnMinimap';
 import { createClipCharacter, type ClipCharacter } from './characters/clipRig';
 import { buildCharacter } from './characters/buildCharacter';
 import { PROTAGONIST } from './characters/protagonist';
@@ -15,7 +16,7 @@ import { footprintOverlaps, type Aabb3 } from './systems/Collision';
 
 import { StreamedWorld } from './world/StreamedWorld';
 import { SceneEnv } from './render/Scene';
-import { CityAssets } from './render/Assets';
+import { CityAssets, EBIKE_SHAPE } from './render/Assets';
 import { makeHumanoid, animateHumanoid, PLAYER_STYLE, type CharacterRig } from './render/character';
 import { Player } from './entities/Player';
 import { FollowCamera, CAR_CAM, FOOT_CAM, STREET_CAM, INTERIOR_CAM, type ChaseConfine } from './systems/FollowCamera';
@@ -31,6 +32,7 @@ import { GameLoop } from './core/GameLoop';
 import { loadOptions, saveOptions, qualityPixelRatio, type GameOptions } from './core/options';
 import { lerp, angleLerp, angleDelta, starsFromHeat, daylightFactor } from './core/math';
 import { Radio } from './audio/Radio';
+import { NnRadio } from './audio/NnRadio';
 import { Sfx } from './audio/Sfx';
 import { toMph, type VehicleInput } from './vehicles/VehicleModel';
 import { preloadPolyEbike } from './render/polyProps';
@@ -207,6 +209,10 @@ if (heroFill) env.scene.add(heroFill);
 // Sfx is constructed here so the street session can blip on a purchase. The
 // audio context itself still resumes on the first gesture.
 const sfx = new Sfx();
+// 邕州电台 — our own station, synthesized from oscillators. Nothing is
+// streamed and nothing is hot-linked: it is the same audio budget as the
+// sound effects, just slower.
+const nnRadio = new NnRadio();
 
 // The street session is built after the scene exists. `completeMission` is a
 // function declaration, so the payout callback can close over it.
@@ -302,6 +308,9 @@ const trafficCount = streaming ? 0 : nanning ? 20 : touch ? 24 : 40;
 // Poly Pizza scooter must be ready before Vehicles builds the player 电瓶车.
 await preloadPolyEbike();
 const vehicles = new Vehicles(env.scene, city, world, debris, trafficCount);
+// The street's people are the crowd, so they are who the traffic stops for.
+if (session) vehicles.setBystanders(session.crowd.talkers);
+if (nanning) vehicles.setRoad(carriagewayClamp);
 // Nanning's Crowd already places Kenney Mini Characters on the carriageway.
 // Spawning the upstream capsule peds on top of that left blue/green box people
 // in every acceptance shot — keep them for `?stream=1` only.
@@ -330,6 +339,9 @@ peds.onFightStart = () => {
 };
 
 const hud = new HUD(container, city, touch, streaming);
+// On the food street the square city map is replaced by the Nanning radar
+// (see NnMinimap): one 300 m street is a single grey line on that map.
+if (nanning) hud.setMapVisible(false);
 
 let touchRoot: HTMLElement | undefined;
 if (touch) {
@@ -421,9 +433,10 @@ if (!HUD_ON) {
 }
 
 let mode: Mode = nanning ? 'foot' : 'driving';
-// Where a person stands on a street with traffic in it: the walking lane
-// down the middle of the carriageway, clear of the lanes the cars use.
-const KERB_X = 1.7;
+// Where a person stands on a street with traffic in it: the middle of the
+// carriageway. The cars keep to the kerbs and stop for anyone in their lane,
+// so a spawn at 1.7 m held up the traffic behind you until you moved.
+const KERB_X = 0;
 
 // The first car is spawned as the player's. On the food street you start on
 // foot beside it, so it has to be enterable (nearest() ignores playerIndex).
@@ -460,6 +473,22 @@ const MAX_HEALTH = 100;
  */
 const RIDER_SCALE = 0.42;
 const SEAT_Y = 0.64;
+
+/** Where the rider sits on a vehicle, in its own frame, and at what size. */
+interface Seat {
+  /** Metres behind the vehicle's centre. */
+  back: number;
+  /** Metres to the left of the centreline. */
+  left: number;
+  /** Height of the rider's origin (their feet when standing). */
+  y: number;
+  scale: number;
+}
+// China drives on the left, so a car's driver sits left of the centreline.
+const CAR_SEAT: Seat = { back: 0.62, left: 0.3, y: SEAT_Y, scale: RIDER_SCALE };
+// A scooter has no cabin to fit inside, and its saddle is on the centreline,
+// 0.55 m behind the middle with its top 0.9 m up (measured off the model).
+const EBIKE_SEAT: Seat = { back: 0.5, left: 0, y: 0.62, scale: 0.6 };
 const HIT_SPEED = 3; // m/s a car must exceed to injure a pedestrian
 const DAMAGE_PER_SPEED = 5; // health lost per m/s of impact
 const KNOCKBACK = 1.6;
@@ -508,6 +537,12 @@ const clampToCity = (p: { x: number; z: number }): void => {
   p.z = Math.max(-b, Math.min(b, p.z));
 };
 
+/** Teleport onto the floor that is actually there: the arcade is a step up. */
+function placePlayer(x: number, z: number, heading?: number): void {
+  player.teleport(x, z, heading);
+  if (nanning) player.sim.y = player.sim.groundY = streetFloorAt(x, z);
+}
+
 function toggleVehicle(): void {
   if (mode === 'driving') {
     const pose = vehicles.playerPose()!;
@@ -516,8 +551,8 @@ function toggleVehicle(): void {
     const z = pose.z - Math.cos(pose.heading) * 2.4;
     vehicles.exit();
     mode = 'foot';
-    player.teleport(x, z, pose.heading);
-    follow.snapBehind(pose.heading, x, z, 0, STREET_CAM);
+    placePlayer(x, z, pose.heading);
+    follow.snapBehind(pose.heading, x, z, player.y, STREET_CAM);
     sfx.exitCar();
   } else {
     const i = vehicles.nearest(player.x, player.z, ENTER_DISTANCE);
@@ -774,7 +809,7 @@ function checkCrowdRunOver(): void {
     if (t.combat === 'carried' || t.combat === 'down') continue;
     const hit = vehicles.pedestrianImpact(t.x, t.z, true, false);
     if (!hit || hit.speed <= HIT_SPEED) continue;
-    crowd.runOver(t, hit.speed, hit.nx, hit.nz);
+    crowd.runOver(t, hit.speed, hit.nx, hit.nz, hit.isPlayer);
   }
 }
 
@@ -908,10 +943,16 @@ function update(dt: number): void {
     }
   }
 
-  if (radio) {
-    const step = controls.radioStep();
-    if (step !== 0) radio.step(step);
+  const radioStep = controls.radioStep();
+  if (radioStep !== 0) {
+    // The car radio only exists when ?radio=1 is on. Without it, the radio
+    // button on a touch screen belongs to the street station instead of
+    // doing nothing.
+    if (radio) radio.step(radioStep);
+    else nnRadio.cycle();
   }
+  if (controls.radioChannelPressed()) nnRadio.cycle();
+  if (controls.gigPressed()) session?.gigPressed();
 
   updateBusted(dt);
   // Pedestrians fear the CAR only (not the player on foot): proximity, or a fast
@@ -1006,16 +1047,17 @@ function render(alpha: number, frameDt: number): void {
     // And a driver sits on one side, not on the centre line. China drives on
     // the left, so the wheel and the seat are on the car's left; on the
     // centreline the rider was half inside the cabin wall and you could not
-    // see who was driving.
+    // see who was driving. A scooter is ridden astride, on the centreline.
     const rx = -fz;
     const rz = fx;
+    const seat = vehicles.playerShapeId() === EBIKE_SHAPE.id ? EBIKE_SEAT : CAR_SEAT;
     avatar.position.set(
-      ridingPose.x - fx * 0.62 - rx * 0.3,
-      SEAT_Y,
-      ridingPose.z - fz * 0.62 - rz * 0.3,
+      ridingPose.x - fx * seat.back - rx * seat.left,
+      seat.y,
+      ridingPose.z - fz * seat.back - rz * seat.left,
     );
     avatar.rotation.y = ridingPose.heading;
-    avatar.scale.setScalar(RIDER_SCALE);
+    avatar.scale.setScalar(seat.scale);
   } else {
     avatar.position.set(ax, ay, az);
     avatar.rotation.y = ah;
@@ -1140,7 +1182,10 @@ function render(alpha: number, frameDt: number): void {
   if (HUD_ON) hud.setCarName(mode === 'driving' ? vehicles.playerCarName() : null);
   // Radio readout is a dashboard thing — only show it while driving (the audio
   // itself still fades out with distance as you walk away).
-  if (HUD_ON) hud.setRadio(mode === 'driving' ? (radio ? radio.label() : '📻 OFF') : '');
+  // The car radio label belongs to the car; the street station shows on foot.
+  const radioLabel =
+    mode === 'driving' ? (radio ? radio.label() : '📻 OFF') : nnRadio.isOn ? nnRadio.label() : '';
+  if (HUD_ON) hud.setRadio(radioLabel);
   if (HUD_ON) hud.setWanted(stars, wantedCooling);
   if (HUD_ON) hud.setClock(timeOfDay);
   if (HUD_ON) hud.setBusted(busted);
@@ -1151,6 +1196,7 @@ function render(alpha: number, frameDt: number): void {
       follow.yaw, env.scene, daylightFactor(timeOfDay), player.heading,
     );
     session.render(env.camera);
+    if (HUD_ON) session.hud.setRadar(radarState());
     const nearCar = mode === 'foot' && vehicles.nearest(player.x, player.z, ENTER_DISTANCE) >= 0;
     session.hud.setMountHint(nearCar);
     const sprinting = mode === 'foot' && controls.sprint(true) && player.speed > 0.4;
@@ -1216,6 +1262,13 @@ declare global {
       readonly busted: boolean;
       readonly runOverCount: number;
       readonly radioLabel: string;
+      readonly streetRadio: {
+        on: boolean;
+        label: string;
+        channel: string | null;
+        cycles: number;
+        context: string;
+      };
       readonly wanted: number;
       readonly wantedCooling: boolean;
       readonly police: number;
@@ -1236,6 +1289,14 @@ declare global {
       /** Where the rider's body actually is, in world metres. A limb through
        *  the floor of a car is a number, not an opinion. */
       riderBox(): { min: [number, number, number]; max: [number, number, number] } | null;
+      audit(): {
+        name: string;
+        minY: number;
+        maxY: number;
+        offCentre: number;
+        x: number;
+        z: number;
+      }[];
       readonly interior: boolean;
       readonly camDist: number;
       readonly camBlocked: boolean;
@@ -1264,6 +1325,16 @@ window.__game = {
   },
   get radioLabel() {
     return radio ? radio.label() : '📻 OFF';
+  },
+  /** The street station, which is ours: synthesized, never streamed. */
+  get streetRadio() {
+    return {
+      on: nnRadio.isOn,
+      label: nnRadio.label(),
+      channel: nnRadio.channel?.name ?? null,
+      cycles: nnRadio.cycles,
+      context: nnRadio.contextState,
+    };
   },
   get wanted() {
     return stars;
@@ -1314,12 +1385,92 @@ window.__game = {
   peds,
   city,
   teleport(x: number, z: number, heading?: number) {
-    player.teleport(x, z, heading);
+    placePlayer(x, z, heading);
     follow.snapBehind(player.heading, player.x, player.z, player.y, insideShop ? INTERIOR_CAM : STREET_CAM);
   },
   interiorProps() {
     return interiors?.props() ?? [];
   },
+  /**
+   * Ground-contact audit: what is sunk into the road, what is floating, and
+   * what is drawn away from where the game thinks it is.
+   *
+   * Every vehicle, the player and every street neighbour, measured from the
+   * real world-space bounding box of what is drawn — the same numbers a pixel
+   * in a screenshot would show. `minY`/`maxY` are heights above the floor
+   * under the body. Used by `scripts/nn-ground-audit.mjs`.
+   */
+  audit(): {
+    name: string;
+    minY: number;
+    maxY: number;
+    offCentre: number;
+    x: number;
+    z: number;
+  }[] {
+    const out: {
+      name: string;
+      minY: number;
+      maxY: number;
+      offCentre: number;
+      x: number;
+      z: number;
+    }[] = [];
+    const box = new THREE.Box3();
+    const part = new THREE.Box3();
+    const local = new THREE.Box3();
+    const inv = new THREE.Matrix4();
+    const add = (name: string, obj: THREE.Object3D, x: number, z: number): void => {
+      obj.updateMatrixWorld(true);
+      // Only what is drawn. A hidden speech bubble is a 3 m quad that tips
+      // over with a body knocked flat, and it read as a person sunk 1 m into
+      // the road. Skinned meshes are re-measured in their current pose.
+      box.makeEmpty();
+      obj.traverseVisible((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const skinned = o as THREE.SkinnedMesh;
+        if (skinned.isSkinnedMesh) {
+          skinned.computeBoundingBox();
+          part.copy(skinned.boundingBox!);
+        } else {
+          if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+          part.copy(mesh.geometry.boundingBox!);
+        }
+        box.union(part.applyMatrix4(o.matrixWorld));
+      });
+      if (box.isEmpty()) return;
+      // Heights are measured from the floor under the body: the arcade is a
+      // step up, and someone standing on it is not floating.
+      const floor = nanning ? streetFloorAt(x, z) : 0;
+      // The model's own centring, measured in the group's own frame: a car
+      // that is simply driving is drawn a frame behind its physics, and that
+      // is interpolation, not a model drawn away from its collision box.
+      inv.copy(obj.matrixWorld).invert();
+      local.copy(box).applyMatrix4(inv);
+      const cx = (local.min.x + local.max.x) / 2;
+      const cz = (local.min.z + local.max.z) / 2;
+      out.push({
+        name,
+        minY: +(box.min.y - floor).toFixed(3),
+        maxY: +(box.max.y - floor).toFixed(3),
+        offCentre: +Math.hypot(cx, cz).toFixed(3),
+        x: +x.toFixed(2),
+        z: +z.toFixed(2),
+      });
+    };
+    const cars = (vehicles as unknown as {
+      cars: { group: THREE.Group; profile: { id: string }; active: boolean; x: number; z: number }[];
+    }).cars;
+    for (const c of cars) {
+      if (!c.active) continue;
+      add(`vehicle:${c.profile.id}`, c.group, c.x, c.z);
+    }
+    add('player', avatar, player.x, player.z);
+    session?.crowd.talkers.forEach((t, i) => add(`npc:${i}${t.name ? ':' + t.name : ''}`, t.group, t.x, t.z));
+    return out;
+  },
+
   riderBox() {
     const root = clipRig?.group;
     if (!root) return null;
@@ -1355,10 +1506,60 @@ window.__game = {
 };
 
 function completeMission(p: { title: string; reward: number; line: string }): void {
-  if (session && p.reward > 0) session.shops.wallet.money += p.reward;
+  if (session && p.reward > 0) {
+    session.shops.wallet.money += p.reward;
+    session.shops.wallet.earned += p.reward;
+  }
   session?.hud.toast(`✅ ${p.title}  完成！${p.reward > 0 ? ` +¥${p.reward}` : ''}`, '#2ee6a8');
   session?.hud.toast(p.line, '#ffd24a');
   sfx?.enterCar();
+}
+
+/**
+ * The radar's picture of the street.
+ *
+ * The session knows the shops and the crowd; the game loop knows the cars and
+ * the wanted level. The radar is the one place the two have to meet.
+ */
+function radarState(): RadarState | null {
+  if (!session || !nanning) return null;
+  const pose =
+    mode === 'driving'
+      ? vehicles.playerPose()
+      : { x: player.x, z: player.z, heading: player.heading };
+  if (!pose) return null;
+
+  // Only what the radar can actually reach. Sixty shopfronts on a 300 m
+  // street is a lot of blips to build every frame for a 168 px dish.
+  const reach = RADAR_METRES * 1.3;
+  const blips: RadarBlip[] = [];
+  for (const s of session.shops.states) {
+    if (Math.hypot(s.unit.x - pose.x, s.unit.z - pose.z) > reach) continue;
+    const kind = s.broken ? 'shopBroken' : s.unit.nightOnly ? 'stall' : 'shop';
+    blips.push({ x: s.unit.x, z: s.unit.z, kind });
+  }
+  for (const t of session.crowd.talkers) {
+    if (Math.hypot(t.x - pose.x, t.z - pose.z) > reach) continue;
+    blips.push({ x: t.x, z: t.z, kind: t.amount ? 'debtor' : 'person' });
+  }
+  for (const c of vehicles.carStates()) {
+    // 'parked' includes the car you are sitting in — the player marker is
+    // already drawn there.
+    if (!c.active || c.role !== 'ai' && c.role !== 'police') continue;
+    if (Math.hypot(c.x - pose.x, c.z - pose.z) > reach) continue;
+    blips.push({ x: c.x, z: c.z, kind: c.role === 'police' ? 'police' : 'car', heading: c.heading });
+  }
+
+  return {
+    x: pose.x,
+    z: pose.z,
+    heading: pose.heading,
+    stars,
+    blips,
+    waypoint: session.target(),
+    geometry: session.radarGeometry,
+    time: performance.now() / 1000,
+  };
 }
 
 const loop = new GameLoop(update, render);
@@ -1378,6 +1579,7 @@ let onQualityChanged: (() => void) | null = null;
 function applyOptions(opts: GameOptions): void {
   sfx.setMasterVolume(opts.masterVolume);
   radio?.setMasterVolume(opts.masterVolume);
+  nnRadio.setMasterVolume(opts.masterVolume);
   adaptiveCap = qualityPixelRatio(opts.quality);
   env.renderer.setPixelRatio(Math.min(window.devicePixelRatio, adaptiveCap));
   dayLength = opts.dayLength;

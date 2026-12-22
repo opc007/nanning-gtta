@@ -16,6 +16,7 @@ import { CHATTER, COP_SHOUT, CHATTER_REACT } from './data';
 import { stepCrowd, type CrowdMover } from './crowdStep';
 import { NpcPool, preloadCrowd } from '../characters/npcPool';
 import type { TargetCandidate } from '../systems/Targets';
+import { CROWD_KERB_X, STREET_HALF, STREET_Z1, streetFloorAt } from './layout';
 
 export interface Talker {
   x: number;
@@ -73,6 +74,13 @@ const CROWD_SWING_COOLDOWN = 1.35; // seconds between swings
 const CROWD_FIGHT_BREAK = 14; // if you get this far away, they give up
 const CROWD_FIGHT_GIVE_UP = 9; // no brawl lasts forever
 const GRAVITY = 18;
+/** Body radius against walls, columns and railings. */
+const CROWD_RADIUS = 0.3;
+/** How fast an idle person steps back out of the lane. */
+const CROWD_KERB_SPEED = 1.2;
+/** Seconds a paid debtor walks off for before settling back down. */
+const CROWD_LEAVE_TIME = 4;
+const CROWD_LEAVE_SPEED = 1.6;
 /**
  * How close two people may stand. A body is about 0.35 m across, so anything
  * under 0.7 m is already overlapping; they used to be dropped at random with
@@ -185,9 +193,21 @@ export class Crowd {
   onSwing?: (x: number, z: number, damage: number) => void;
   /** Called the first time a brawl starts, so the street can call the police. */
   onFightStart?: () => void;
-  /** How many people the traffic has run over. This is how the wanted level
-   *  gets started on a street where the only people are the crowd. */
+  /** How many people the player has run over. This is how the wanted level
+   *  gets started on a street where the only people are the crowd. A
+   *  bystander clipped by ordinary traffic is not the player's crime. */
   runOvers = 0;
+  /** Pushes a body out of the street's walls, columns and railings. */
+  private resolve: ((x: number, z: number, r: number) => { x: number; z: number }) | null = null;
+  private readonly box = new THREE.Box3();
+  private readonly part = new THREE.Box3();
+
+  /** Give the crowd the street's walls. Without them a person who flees, is
+   *  thrown or walks off with your money goes straight through a shopfront. */
+  setResolver(fn: (x: number, z: number, r: number) => { x: number; z: number }): void {
+    this.resolve = fn;
+  }
+
   private tick(dt: number): void {
     for (const m of this.mixers) m.update(Math.min(dt, 0.05));
   }
@@ -372,7 +392,7 @@ export class Crowd {
    * population of pedestrians a car could hit was an empty one — the wanted
    * level had no way to start from the road.
    */
-  runOver(t: Talker, speed: number, nx = 0, nz = 0): boolean {
+  runOver(t: Talker, speed: number, nx = 0, nz = 0, byPlayer = true): boolean {
     if (t.combat === 'carried') return false;
     t.hp = CROWD_HP;
     // A fast car carries them further down the road before they come to rest.
@@ -390,7 +410,7 @@ export class Crowd {
     t.y = 0;
     t.group.rotation.x = 0;
     t.hostile = false;
-    this.runOvers++;
+    if (byPlayer) this.runOvers++;
     return true;
   }
 
@@ -527,8 +547,10 @@ export class Crowd {
     }
     if (t.combat === 'down') {
       t.timer -= dt;
-      t.group.position.set(t.x, 0.3, t.z);
+      // Height is set with everyone else's, once they are where they end up.
       t.group.rotation.x = -Math.PI / 2;
+      t.group.position.x = t.x;
+      t.group.position.z = t.z;
       if (t.timer <= 0) {
         t.combat = 'none';
         t.group.rotation.x = 0;
@@ -565,6 +587,37 @@ export class Crowd {
       t.swingCd = CROWD_SWING_COOLDOWN;
       this.onSwing?.(t.x, t.z, CROWD_SWING_DAMAGE);
     }
+  }
+
+  /**
+   * How high a body lying on its back has to sit so that it rests on the road
+   * instead of in it. The model's origin is at its feet, so once it is tipped
+   * flat the height is whatever its depth front-to-back is — measured from the
+   * model itself every frame, because the idle clip keeps moving the body.
+   */
+  private lyingLift(t: Talker): number {
+    const g = t.group;
+    g.position.y = 0;
+    g.updateMatrixWorld(true);
+    this.box.makeEmpty();
+    g.traverseVisible((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      // A skinned mesh caches the bounds of whatever pose it was first
+      // measured in; the body on the floor is in this one.
+      const skinned = o as THREE.SkinnedMesh;
+      if (skinned.isSkinnedMesh) {
+        skinned.computeBoundingBox();
+        this.part.copy(skinned.boundingBox!);
+      } else {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        this.part.copy(mesh.geometry.boundingBox!);
+      }
+      this.box.union(this.part.applyMatrix4(o.matrixWorld));
+    });
+    // The model may not have arrived yet; try again next frame.
+    if (this.box.isEmpty()) return 0.3;
+    return Math.max(0, -this.box.min.y);
   }
 
   /**
@@ -649,6 +702,9 @@ export class Crowd {
     let bd = max * max;
     for (const t of this.talkers) {
       if (t.paid || !t.amount) continue;
+      // Someone on your shoulder, on the floor or swinging at you is not
+      // someone you can ask for money.
+      if (t.combat !== 'none') continue;
       const d = (t.x - px) ** 2 + (t.z - pz) ** 2;
       if (d < bd) {
         bd = d;
@@ -658,6 +714,30 @@ export class Crowd {
     return best;
   }
 
+  /**
+   * Make sure at least `n` people on the street still owe you money. The
+   * 收数 job needs three, and the four who start out owing can be paid off
+   * before it ever comes up — without this the job could never be finished.
+   * Fresh debtors are drawn from the ambient crowd, spread down the street.
+   */
+  ensureDebtors(n: number, names: readonly string[]): void {
+    let owing = this.talkers.filter((t) => !t.paid && t.amount > 0).length;
+    if (owing >= n) return;
+    const used = new Set(this.talkers.map((t) => t.name));
+    const len = this.talkers.length;
+    for (let k = 0; k < len && owing < n; k++) {
+      const t = this.talkers[(k * 7) % len];
+      if (t.amount > 0 || t.name || t.combat !== 'none' || t.group.userData.leaving) continue;
+      const name = names.find((x) => !used.has(x));
+      if (!name) return;
+      used.add(name);
+      t.name = name;
+      t.amount = 18 + 6 * (owing % 4);
+      t.paid = false;
+      owing++;
+    }
+  }
+
   /** Collect from a debtor. Returns the payout, or null if there was nothing to take. */
   collect(t: Talker): number {
     if (t.paid || !t.amount) return 0;
@@ -665,9 +745,13 @@ export class Crowd {
     const amt = t.amount;
     t.amount = 0;
     this.say(t, `多谢老板！${amt} 蚊真系及时雨。`);
-    // Walk off with the money.
+    // Walk off down the street, away from you, then settle back into the
+    // crowd. A random heading forever sent them through the shopfronts and
+    // off the end of the map.
+    const away = t.z >= this.pz ? 1 : -1;
     t.group.userData.leaving = true;
-    t.group.userData.vel = new THREE.Vector3(Math.random() - 0.5, 0, Math.random() - 0.5).normalize().multiplyScalar(2.4);
+    t.group.userData.leaveT = CROWD_LEAVE_TIME;
+    t.group.userData.vel = new THREE.Vector3(0, 0, away * CROWD_LEAVE_SPEED);
     return amt;
   }
 
@@ -724,6 +808,9 @@ export class Crowd {
         t.group.position.x = t.x;
         t.group.position.z = t.z;
         t.group.rotation.y = Math.atan2(v.x, v.z);
+        const left = ((t.group.userData.leaveT as number | undefined) ?? 0) - dt;
+        t.group.userData.leaveT = left;
+        if (left <= 0) t.group.userData.leaving = false;
         continue;
       }
       // Not talking: occasionally murmur, and turn to face the player up close.
@@ -748,7 +835,48 @@ export class Crowd {
     // that happens: both `stepCrowd` and the copy-back above write positions
     // straight onto the people, so separating them earlier was undone on the
     // very next line and the street kept folding people into one another.
+    this.keepOffRoad(dt);
     this.separate(px, pz);
+    this.resolveWalls();
+  }
+
+  /**
+   * Someone just standing about steps back to the walking strip down the
+   * middle of 中山路. The traffic brakes for anyone in its lane, so a person
+   * left standing there after a shove would hold a car up for good.
+   */
+  private keepOffRoad(dt: number): void {
+    for (const t of this.talkers) {
+      // Frightened people get off the road too: a person knocked into the lane
+      // got up in a panic and stood there to be knocked down again.
+      if (t.combat !== 'none' || t.group.userData.leaving) continue;
+      if (Math.abs(t.z) > STREET_Z1 || Math.abs(t.x) <= CROWD_KERB_X) continue;
+      if (Math.abs(t.x) > STREET_HALF) continue; // under the arcade is fine
+      const step = Math.min(Math.abs(t.x) - CROWD_KERB_X, CROWD_KERB_SPEED * dt);
+      t.x -= Math.sign(t.x) * step;
+      t.group.position.x = t.x;
+    }
+  }
+
+  /**
+   * Nobody stands inside a wall, a column or a railing, and everybody stands
+   * on the floor that is actually under them — the arcade is a step up.
+   */
+  private resolveWalls(): void {
+    for (const t of this.talkers) {
+      if (t.combat === 'carried') continue;
+      if (this.resolve) {
+        const p = this.resolve(t.x, t.z, CROWD_RADIUS);
+        t.x = p.x;
+        t.z = p.z;
+        t.group.position.x = t.x;
+        t.group.position.z = t.z;
+      }
+      const floor = streetFloorAt(t.x, t.z);
+      if (t.combat === 'down') t.group.position.y = floor + this.lyingLift(t);
+      else if (t.combat === 'shoved') t.group.position.y = floor + t.y;
+      else t.group.position.y = floor;
+    }
   }
 
   render(camera: THREE.Camera): void {

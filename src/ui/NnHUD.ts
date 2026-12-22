@@ -11,6 +11,7 @@ import { AREAS, type AreaDef } from '../nanning/data';
 import type { ShopState, Wallet } from '../nanning/shops';
 import type { AreaZone } from '../nanning/layout';
 import type { Missions } from '../nanning/missions';
+import { NnMinimap, RADAR_SIZE, type RadarState } from './NnMinimap';
 
 const GOLD = '#ffd24a';
 const RED = '#ff5a4a';
@@ -50,6 +51,11 @@ export class NnHUD {
   private readonly wpEl: HTMLElement;
   private readonly wpArrow: HTMLElement;
   private readonly wpText: HTMLElement;
+  private readonly radar: NnMinimap;
+  private readonly gigEl: HTMLElement;
+  private gigCount = 0;
+  private radarState: RadarState | null = null;
+  private clock = 0;
   private lastMissionSig = '';
 
   private openShop: ShopState | null = null;
@@ -65,6 +71,7 @@ export class NnHUD {
     container: HTMLElement,
     private readonly zones: AreaZone[],
     private readonly cb: NnHudCallbacks,
+    touch = false,
   ) {
     const root = document.createElement('div');
     root.style.cssText =
@@ -73,10 +80,15 @@ export class NnHUD {
       'text-shadow:0 2px 6px rgba(0,0,0,.85);';
     container.appendChild(root);
 
-    // ── Top-left: 钱包 + 饱食度 ─────────────────────────────────────────
+    // On a desktop the radar takes the bottom-left corner, GTA-style, and the
+    // wallet column sits beside it. Bottom-centre is where the player stands
+    // and where the E/F prompt appears, and the dish covered both.
+    const leftCol = touch ? 20 : 20 + RADAR_SIZE + 14;
+
+    // ── Bottom-left: 钱包 + 饱食度 ──────────────────────────────────────
     const walletBox = document.createElement('div');
     this.walletBox = walletBox;
-    walletBox.style.cssText = `position:absolute;left:20px;bottom:20px;padding:11px 15px;min-width:186px;${PANEL}`;
+    walletBox.style.cssText = `position:absolute;left:${leftCol}px;bottom:20px;padding:11px 15px;min-width:186px;${PANEL}`;
     this.walletEl = document.createElement('div');
     this.walletEl.style.cssText = `font-size:25px;font-weight:800;color:${GOLD};letter-spacing:.5px;line-height:1.1;`;
     const fillLabel = document.createElement('div');
@@ -103,6 +115,14 @@ export class NnHUD {
     this.stamWrap.append(stamLabel, stamTrack);
     walletBox.append(this.walletEl, fillLabel, this.fillTrack, this.stamWrap);
     root.appendChild(walletBox);
+    if (touch) {
+      // A phone has no room for labels: the bars read by colour.
+      fillLabel.style.display = 'none';
+      stamLabel.style.display = 'none';
+      walletBox.style.padding = '8px 12px';
+      walletBox.style.minWidth = '124px';
+      this.walletEl.style.fontSize = '20px';
+    }
 
     // ── Bottom-right: 战绩 ──────────────────────────────────────────────
     this.statEl = document.createElement('div');
@@ -191,17 +211,125 @@ export class NnHUD {
     this.missionReward.style.cssText = `font-size:11px;margin-top:9px;opacity:.8;color:${GOLD};`;
     this.missionBox.append(this.missionTitle, this.missionGiver, this.missionObjs, this.missionReward);
     root.appendChild(this.missionBox);
+    if (touch) {
+      // Title and objective only; the clock sits just above it on a phone.
+      this.missionGiver.style.display = 'none';
+      this.missionReward.style.display = 'none';
+      this.missionBox.style.top = '140px';
+      this.missionBox.style.width = '208px';
+      this.missionBox.style.padding = '8px 11px';
+    }
 
     // ── Waypoint arrow + distance, bottom-left above the wallet ─────────
     this.wpEl = document.createElement('div');
     this.wpEl.style.cssText =
-      `position:absolute;left:20px;bottom:96px;display:flex;align-items:center;gap:8px;` +
+      `position:absolute;left:${leftCol}px;bottom:96px;display:flex;align-items:center;gap:8px;` +
       `font-size:12px;${PANEL}padding:7px 12px;display:none;`;
     this.wpArrow = document.createElement('div');
+    // The glyph was missing: the arrow was an empty div that got rotated and
+    // showed nothing at all, so the job marker was a bare distance number.
+    this.wpArrow.textContent = '↑';
     this.wpArrow.style.cssText = `font-size:17px;color:${GOLD};line-height:1;`;
     this.wpText = document.createElement('div');
     this.wpEl.append(this.wpArrow, this.wpText);
     root.appendChild(this.wpEl);
+
+    // Radar: bottom-left on a desktop; on touch `layoutTouch` places it.
+    // The gta7 HUD's square map is a city map: on one 300 m street it is a
+    // single grey line. This one is the street itself - shops, people, the
+    // neighbours who owe you money, the cars, the cops, and where the job is.
+    this.radar = new NnMinimap(touch ? 128 : RADAR_SIZE);
+    this.radar.canvas.style.transform = 'none';
+    if (!touch) {
+      this.radar.canvas.style.left = '20px';
+      this.radar.canvas.style.bottom = '20px';
+    }
+    root.appendChild(this.radar.canvas);
+
+    // ── The gig in hand, above the wallet ───────────────────────────────
+    this.gigEl = document.createElement('div');
+    this.gigEl.style.cssText =
+      `position:absolute;left:${leftCol}px;bottom:166px;font-size:12px;letter-spacing:.5px;` +
+      `${PANEL}padding:7px 12px;display:none;color:#7fe3d4;`;
+    root.appendChild(this.gigEl);
+
+    if (touch) {
+      this.layoutTouch();
+      window.addEventListener('resize', () => this.layoutTouch());
+    } else {
+      // The wallet grows a line when you owe or are owed; a fixed offset put
+      // the waypoint pill over the money.
+      new ResizeObserver(() => {
+        const top = 20 + walletBox.offsetHeight + 10;
+        this.wpEl.style.bottom = `${top}px`;
+        this.gigEl.style.bottom = `${top + 42}px`;
+      }).observe(walletBox);
+    }
+  }
+
+  /**
+   * Phone layout. The joystick owns the bottom-left corner (to 166 px) and the
+   * button pad the bottom-right (2×5 upright, 5×2 on its side, see
+   * TouchControls); the speedo and the fullscreen button share the top-right.
+   * Everything else has to fit around those, and the space is different in
+   * each orientation.
+   */
+  private layoutTouch(): void {
+    const place = (el: HTMLElement, pos: { left?: number | string; right?: number; top?: number; bottom?: number | string }): void => {
+      const px = (v: number | string | undefined): string => (v === undefined ? '' : typeof v === 'number' ? `${v}px` : v);
+      el.style.left = px(pos.left);
+      el.style.right = px(pos.right);
+      el.style.top = px(pos.top);
+      el.style.bottom = px(pos.bottom);
+    };
+    const radar = this.radar.canvas;
+    if (window.innerWidth > window.innerHeight) {
+      // Wallet between the joystick and the pad; radar and tallies top-right.
+      place(this.walletBox, { left: 180, bottom: 20 });
+      place(this.wpEl, { left: 180, bottom: 96 });
+      place(this.gigEl, { left: 180, bottom: 134 });
+      radar.style.width = radar.style.height = '96px';
+      place(radar, { right: 14, top: 96 });
+      place(this.statEl, { right: 120, top: 96 });
+      place(this.promptEl, { left: '50%', bottom: 162 });
+      place(this.toastWrap, { left: '50%', bottom: 206 });
+      this.areaCard.style.top = '22%';
+    } else {
+      // Upright: one column up the left, above the joystick.
+      place(this.walletBox, { left: 20, bottom: 182 });
+      place(this.wpEl, { left: 20, bottom: 258 });
+      place(this.gigEl, { left: 20, bottom: 296 });
+      radar.style.width = radar.style.height = '110px';
+      place(radar, { left: 20, bottom: 336 });
+      place(this.statEl, { right: 14, top: 96 });
+      place(this.promptEl, { left: '50%', bottom: '48%' });
+      place(this.toastWrap, { left: '50%', bottom: '56%' });
+      this.areaCard.style.top = '30%';
+    }
+  }
+
+  /** How many gigs have been delivered. Shown with the other tallies. */
+  setGigCount(n: number): void {
+    this.gigCount = n;
+  }
+
+  /** The gig in hand, or null when there is none. */
+  setGig(text: string | null): void {
+    if (!text) {
+      this.gigEl.style.display = 'none';
+      return;
+    }
+    this.gigEl.style.display = 'block';
+    this.gigEl.textContent = text;
+  }
+
+  /**
+   * Hand the radar a fresh picture of the street. The caller owns the data:
+   * the session knows the shops and the crowd, the game loop knows the cars
+   * and the wanted level.
+   */
+  setRadar(state: RadarState | null): void {
+    this.radarState = state;
   }
 
   /**
@@ -244,15 +372,19 @@ export class NnHUD {
     this.wpEl.style.display = 'flex';
     this.wpText.textContent = `${Math.round(dist)} m`;
     // Rotate the arrow by the bearing relative to where the camera is looking.
-    this.wpArrow.style.transform = `rotate(${(((relAngle - camYaw) * 180) / Math.PI).toFixed(0)}deg)`;
+    // The bearing arrives as a world angle measured clockwise from -Z, and the
+    // camera's own bearing is (90° - yaw) in the same convention, so what is
+    // left is the angle on screen: 0 straight ahead, +90° to the right.
+    const relative = relAngle - (Math.PI / 2 - camYaw);
+    this.wpArrow.style.transform = `rotate(${((relative * 180) / Math.PI).toFixed(0)}deg)`;
   }
 
   /** Hide every widget — used by the screenshot rig for clean portraits. */
   setMuted(on: boolean): void {
-    for (const el of [this.walletBox ?? null, this.statEl, this.missionBox, this.wpEl, this.promptEl]) {
+    for (const el of [this.walletBox ?? null, this.statEl, this.missionBox, this.wpEl, this.promptEl, this.gigEl]) {
       if (el) el.style.visibility = on ? 'hidden' : '';
     }
-
+    this.radar.canvas.style.visibility = on ? 'hidden' : '';
   }
 
   get isPanelOpen(): boolean {
@@ -321,6 +453,8 @@ export class NnHUD {
   }
 
   update(dt: number, wallet: Wallet, px: number, pz: number, shop: ShopState | null): void {
+    this.clock += dt;
+    if (this.radarState) this.radar.draw(this.radarState, this.clock);
     const wasMoney = this.lastWallet?.money;
     this.lastWallet = wallet;
     if (this.openShop && wasMoney !== wallet.money) this.renderPanel(this.openShop);
@@ -328,7 +462,8 @@ export class NnHUD {
     this.fillBar.style.width = `${Math.max(0, Math.min(100, wallet.satiety))}%`;
     this.statEl.innerHTML =
       `🍜 食过 <b>${wallet.eaten}</b> 样<br>` +
-      `🔨 砸烂 <b style="color:${RED}">${wallet.smashed}</b> 间铺`;
+      `🔨 砸烂 <b style="color:${RED}">${wallet.smashed}</b> 间铺<br>` +
+      `🛵 跑腿 <b>${this.gigCount}</b> 单`;
 
     if (this.openShop) {
       this.panelMoney.textContent = `你身上：¥ ${wallet.money}　｜　铺头状态：${

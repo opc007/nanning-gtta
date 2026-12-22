@@ -8,9 +8,10 @@
  * ram tests — needs this to work first.
  */
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 export async function open(opts = {}) {
   const b = await chromium.launch({
-    executablePath: '/workspace/.home/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome',
+    executablePath: chromiumExecutable(),
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle', '--no-sandbox'],
   });
   // Small by default on purpose. Under swiftshader the cost is fill rate, not

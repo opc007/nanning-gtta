@@ -3,13 +3,13 @@
 // downloadable in this sandbox and `channel:'chromium'` resolves to a path that
 // doesn't exist.
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 import { PNG } from 'pngjs';
-import { existsSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { preview } from 'vite';
 
 const OUT = process.env.OUT || 'nn-smoke.png';
-const PINNED = '/workspace/.home/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome';
-const EXE = existsSync(PINNED) ? PINNED : chromium.executablePath();
+const EXE = chromiumExecutable() ?? chromium.executablePath();
 const server = process.env.URL ? null : await preview({ preview: { port: 5191 } });
 const PAGE = process.env.URL || server.resolvedUrls.local[0];
 

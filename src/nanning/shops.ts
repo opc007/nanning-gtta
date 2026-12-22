@@ -48,6 +48,23 @@ export interface ShopEvent {
   shopId: string;
   /** How much this meal filled you up, in satiety points. Bought events only. */
   fill?: number;
+  /** Cash taken out of the till when the place was trashed. Broke events only. */
+  loot?: number;
+}
+
+/**
+ * What is in the till of a shop you have just trashed.
+ *
+ * Deterministic per shop, so the same shop always holds the same cash: a
+ * player who trashes a shop, reloads and trashes it again does not get a
+ * different answer. Deliberately small — enough that breaking into a place
+ * is worth doing when you are broke, not enough that it replaces earning
+ * money honestly.
+ */
+export function lootFor(shopId: string): number {
+  let h = 5381;
+  for (let i = 0; i < shopId.length; i++) h = ((h * 33) ^ shopId.charCodeAt(i)) >>> 0;
+  return 15 + (h % 34); // 15 – 48
 }
 
 export class Shops {
@@ -160,12 +177,18 @@ export class Shops {
       best.broken = true;
       best.smashCount++;
       this.wallet.smashed++;
+      // The till is not bolted down. Trashing a shop is also a way to make
+      // money, which is the point: a broke player has something to do.
+      const loot = lootFor(best.unit.id);
+      this.wallet.money += loot;
+      this.wallet.earned += loot;
       this.breakShop(best);
       return {
         kind: 'broke',
         text: `${best.unit.def.name} 砸烂咗！${pickAngry(best)}`,
         heat: 18,
         shopId: best.unit.id,
+        loot,
       };
     }
     return {

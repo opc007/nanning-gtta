@@ -19,6 +19,8 @@ import {
   ALLEY_WIDTH,
   MIDDLE_Z0,
   MIDDLE_Z1,
+  COLONNADE_SPACING,
+  colonnadeRuns,
 } from './layout';
 import { nightMarketOpen } from './clock';
 import { makeBanyanGeometry, makeSignTexture } from '../render/nnArch';
@@ -476,24 +478,22 @@ async function mountKenneyArcade(scene: THREE.Scene): Promise<void> {
   }
   const root = new THREE.Group();
   root.name = 'nn-kenney-arcade';
-  const runs: { from: THREE.Vector3; to: THREE.Vector3; flip?: boolean }[] = [
-    { from: new THREE.Vector3(STREET_HALF, 0, STREET_Z0 + 1.2), to: new THREE.Vector3(STREET_HALF, 0, STREET_Z1 - 0.6) },
-    {
-      from: new THREE.Vector3(-STREET_HALF, 0, STREET_Z0 + 1.2),
-      to: new THREE.Vector3(-STREET_HALF, 0, -ALLEY_WIDTH / 2 - 0.5),
-      flip: true,
-    },
-    {
-      from: new THREE.Vector3(-STREET_HALF, 0, ALLEY_WIDTH / 2 + 0.5),
-      to: new THREE.Vector3(-STREET_HALF, 0, STREET_Z1 - 0.6),
-      flip: true,
-    },
-  ];
+  // The same runs the colliders are laid out from (`colonnadeZs`).
+  const runs: { from: THREE.Vector3; to: THREE.Vector3; flip?: boolean }[] = [];
+  for (const side of [1, -1] as const) {
+    for (const [z0, z1] of colonnadeRuns(side)) {
+      runs.push({
+        from: new THREE.Vector3(side * STREET_HALF, 0, z0),
+        to: new THREE.Vector3(side * STREET_HALF, 0, z1),
+        flip: side < 0,
+      });
+    }
+  }
   for (const run of runs) {
     const mesh = buildColonnade(parts, {
       from: run.from,
       to: run.to,
-      spacing: 4.4,
+      spacing: COLONNADE_SPACING,
       height: COL_H,
       girth: 0.34,
       flip: run.flip,
@@ -548,64 +548,11 @@ async function mountPolyLanterns(scene: THREE.Scene, city: NanningCity): Promise
 }
 
 /**
- * Poly Pizza scooters parked at the kerb (CC-BY). Warm-shop pairs plus a
- * spaced kerb run so fuji-door and night-street stills both catch them.
+ * Poly Pizza scooters parked under the arcade (CC-BY). Where they go is the
+ * layout's call (`parkedScooters`), because the layout also makes them solid.
  */
 async function mountPolyEbikes(scene: THREE.Scene, city: NanningCity): Promise<void> {
-  const WARM = new Set(['fuji', 'zhongshan-fenjiao', 'rongji', 'hengzhou']);
-  const spots: { x: number; z: number; heading: number; y?: number }[] = [];
-  // Parked along the street, not across it. A scooter is nearly two metres
-  // long: laid across the carriageway it reached from the columns to the
-  // shopfronts, and its handlebars were inside the columns.
-  const heading = Math.PI / 2;
-  // Under the arcade, clear of the columns, on the raised pavement.
-  const PARK_X = STREET_HALF + 0.95;
-  const PARK_Y = ARCADE_RAISE;
-  // The colonnade stands a column every few metres along the kerb, and a
-  // scooter is 1.85 m long. Parked at the shopfront it straddles one, with
-  // its front wheel inside it — so park it in the gap between two columns.
-  //
-  // The columns are not on a round number: the two frontages have different
-  // lengths (there is an alley on the west side) and the pitch is the run's
-  // length divided by the number of bays. So the column positions have to
-  // be worked out the same way the colonnade works them out, and the
-  // scooter dropped into the middle of the widest gap.
-  const bay = (side: number, z: number): number => {
-    const runs = side > 0
-      ? [[STREET_Z0 + 1.2, STREET_Z1 - 0.6]]
-      : [[STREET_Z0 + 1.2, -ALLEY_WIDTH / 2 - 0.5], [ALLEY_WIDTH / 2 + 0.5, STREET_Z1 - 0.6]];
-    let best = z;
-    let bestD = 1e9;
-    for (const [from, to] of runs) {
-      const len = to - from;
-      const n = Math.max(2, Math.floor(len / 4.4));
-      for (let i = 0; i < n; i += 1) {
-        const a = from + (i / n) * len;
-        const b = from + ((i + 1) / n) * len;
-        const mid = (a + b) / 2;
-        const d = Math.abs(mid - z);
-        if (d < bestD) { bestD = d; best = mid; }
-      }
-    }
-    return best;
-  };
-  for (const unit of city.shops) {
-    if (!WARM.has(unit.def.id) || unit.nightOnly) continue;
-    // The same side as the shop: nx points from the shop into the street, so
-    // -nx is the near kerb.
-    const x = -unit.nx * PARK_X;
-    spots.push({ x, z: bay(Math.sign(x) || 1, unit.z - 1.1), heading, y: PARK_Y });
-    spots.push({ x, z: bay(Math.sign(x) || 1, unit.z + 1.1), heading, y: PARK_Y });
-  }
-  // Extra pairs along both sides so mid-street framing is not empty.
-  for (const side of [-1, 1] as const) {
-    const x = side * PARK_X;
-    for (let z = STREET_Z0 + 25; z < STREET_Z1 - 25; z += 45) {
-      spots.push({ x, z: bay(side, z - 0.9), heading, y: PARK_Y });
-      spots.push({ x, z: bay(side, z + 0.9), heading, y: PARK_Y });
-    }
-  }
-  await addPolyEbikes(scene, spots);
+  await addPolyEbikes(scene, city.scooters);
 }
 
 function addLanterns(scene: THREE.Scene): void {

@@ -7,7 +7,7 @@
  * objective never got a shop of its own.
  */
 
-export type ObjectiveKind = 'eat' | 'drink' | 'snack' | 'smash' | 'checkpoint' | 'talk' | 'ride';
+export type ObjectiveKind = 'eat' | 'drink' | 'snack' | 'smash' | 'checkpoint' | 'talk' | 'ride' | 'deliver';
 
 export interface Objective {
   id: string;
@@ -19,6 +19,20 @@ export interface Objective {
   got: number;
 }
 
+/**
+ * A job that is not "go and buy something" but "carry something from A to B".
+ * The kinds are filled in by the anchoring pass, once the street knows which
+ * shop is which.
+ */
+export interface DeliverySpec {
+  /** Shop kind the delivery is collected from. */
+  pickupKind: string;
+  /** Shop kind it is handed in at. */
+  dropoffKind: string;
+  pickupShopId?: string;
+  dropoffShopId?: string;
+}
+
 export interface Mission {
   id: string;
   title: string;
@@ -28,6 +42,7 @@ export interface Mission {
   reward: number;
   requires?: string;
   waypoint: { x: number; z: number };
+  delivery?: DeliverySpec;
 }
 
 export interface MissionEvent {
@@ -87,12 +102,35 @@ export const STREET_MISSIONS: Mission[] = [
     requires: 'm2',
     waypoint: { x: 0, z: 10 },
   },
+  {
+    id: 'm4',
+    title: '收数',
+    brief: '有几位街坊赊咗数唔畀。搵到佢哋，追返啲钱返嚟。',
+    giver: '街口阿婆',
+    objectives: [obj('a', '追 3 个街坊嘅数', 'talk', 'any', 3)],
+    reward: 120,
+    requires: 'm3',
+    waypoint: { x: 0, z: 60 },
+  },
+  {
+    id: 'm5',
+    title: '帮阿妹送餐',
+    brief: '奶茶铺阿妹赶时间，叫你送份嘢去街嘅另一头。接到单之后送到，按 E 交收。',
+    giver: '奶茶铺阿妹',
+    objectives: [obj('a', '把嘢送到指定嘅铺', 'deliver', 'any', 1)],
+    reward: 150,
+    requires: 'm4',
+    waypoint: { x: 0, z: -60 },
+    delivery: { pickupKind: 'tea', dropoffKind: 'noodle' },
+  },
 ];
 
 const REWARD_TEXT: Record<string, string> = {
   m1: '三碗粉落肚，酸笋还在。',
   m2: '粉饺配糖水，刚刚好。',
   m3: '烧烤配奶茶，中山路行完一转。',
+  m4: '三笔账都追返咗，你阿婆话你做得好。',
+  m5: '餐送到，奶茶冇洒，阿妹塞咗个红包畀你。',
 };
 
 function cloneMission(m: Mission): Mission {
@@ -100,6 +138,7 @@ function cloneMission(m: Mission): Mission {
     ...m,
     waypoint: { ...m.waypoint },
     objectives: m.objectives.map((o) => ({ ...o })),
+    delivery: m.delivery ? { ...m.delivery } : undefined,
   };
 }
 
@@ -142,6 +181,48 @@ export class MissionLog {
     if (m) m.waypoint = { x, z };
   }
 
+  /** Point a delivery job at the two real shops it runs between. */
+  setDelivery(id: string, pickupShopId: string, dropoffShopId: string): void {
+    const m = this.missions.find((mission) => mission.id === id);
+    if (!m) return;
+    m.delivery = {
+      pickupKind: m.delivery?.pickupKind ?? '',
+      dropoffKind: m.delivery?.dropoffKind ?? '',
+      pickupShopId,
+      dropoffShopId,
+    };
+  }
+
+  /**
+   * Give up on a job that can no longer be done — every shop it needs has
+   * been smashed. No payout, and the chain moves on instead of wedging.
+   */
+  skip(id: string): Mission | null {
+    const m = this.missions.find((mission) => mission.id === id);
+    if (!m || this.completed.has(id)) return null;
+    this.completed.add(id);
+    this.resetCounters();
+    this.refresh();
+    return m;
+  }
+
+  /** The delivery spec of the active job, if it has one. */
+  delivery(): DeliverySpec | null {
+    return this.active?.delivery ?? null;
+  }
+
+  /** The delivery spec of a named job. */
+  deliveryOf(id: string): DeliverySpec | null {
+    const m = this.missions.find((mission) => mission.id === id);
+    return m?.delivery ?? null;
+  }
+
+  /** The marker of a named job. */
+  waypointOf(id: string): { x: number; z: number } | null {
+    const m = this.missions.find((mission) => mission.id === id);
+    return m ? { ...m.waypoint } : null;
+  }
+
   waypoint(): { x: number; z: number } | null {
     return this.active ? { ...this.active.waypoint } : null;
   }
@@ -162,6 +243,11 @@ export class MissionLog {
       if (e.kind === 'talk') {
         this.debts++;
         o.got = Math.min(o.need, this.debts);
+        touched = true;
+        continue;
+      }
+      if (e.kind === 'deliver') {
+        o.got = Math.min(o.need, o.got + 1);
         touched = true;
         continue;
       }
@@ -253,12 +339,56 @@ export function tagForShop(kind: string): ObjectiveKind {
   return 'snack';
 }
 
+/** A storefront as the delivery re-routing sees it. */
+export interface RouteShop {
+  id: string;
+  x: number;
+  z: number;
+  kind: string;
+  broken: boolean;
+  nightOnly?: boolean;
+}
+
+/**
+ * Keep a delivery job doable after shops get smashed.
+ *
+ * An intact pickup and drop-off are kept as they are. A smashed one is swapped
+ * for an intact shop of the same kind — the drop-off as far from the pickup as
+ * the street allows, so it is still a walk — and failing that, any intact
+ * daytime shop. `pickedUp` pins the pickup: the order is already in hand.
+ * Returns null only when the street has fewer than two shops left standing.
+ */
+export function rerouteDelivery(
+  spec: DeliverySpec,
+  shops: readonly RouteShop[],
+  pickedUp = false,
+): { pickupShopId: string; dropoffShopId: string } | null {
+  const open = shops.filter((s) => !s.broken && !s.nightOnly);
+  const byId = (id?: string) => shops.find((s) => s.id === id);
+  let pickup = byId(spec.pickupShopId);
+  if (!pickedUp && (!pickup || pickup.broken)) {
+    pickup = open.find((s) => s.kind === spec.pickupKind) ?? open[0];
+  }
+  if (!pickup) return null;
+  const from = pickup;
+  let drop = byId(spec.dropoffShopId);
+  if (!drop || drop.broken || drop.id === from.id) {
+    const far = (list: RouteShop[]) =>
+      list
+        .filter((s) => s.id !== from.id)
+        .sort((a, b) => Math.hypot(b.x - from.x, b.z - from.z) - Math.hypot(a.x - from.x, a.z - from.z))[0];
+    drop = far(open.filter((s) => s.kind === spec.dropoffKind)) ?? far(open);
+  }
+  if (!drop) return null;
+  return { pickupShopId: from.id, dropoffShopId: drop.id };
+}
+
 /**
  * Point each mission's waypoint at a real storefront of the kind it asks for.
  */
 export function anchorStreetMissions(
   log: MissionLog,
-  shops: { x: number; z: number; kind: string; nightOnly?: boolean }[],
+  shops: { id: string; x: number; z: number; kind: string; nightOnly?: boolean }[],
 ): void {
   const find = (kind: string) => shops.find((s) => s.kind === kind && !s.nightOnly);
   const noodle = find('noodle');
@@ -267,4 +397,16 @@ export function anchorStreetMissions(
   if (noodle) log.setWaypoint('m1', noodle.x, noodle.z);
   if (fenjiao) log.setWaypoint('m2', fenjiao.x, fenjiao.z);
   if (grill) log.setWaypoint('m3', grill.x, grill.z);
+
+  // The delivery job: collect it at a tea shop, hand it in at a noodle shop
+  // as far away as possible — otherwise "send food across the street" is one
+  // step sideways instead of a walk down 中山路.
+  const tea = find('tea');
+  if (tea) {
+    log.setWaypoint('m5', tea.x, tea.z);
+    const far = [...shops]
+      .filter((s) => s.kind === 'noodle' && !s.nightOnly)
+      .sort((a, b) => Math.abs(b.z - tea.z) - Math.abs(a.z - tea.z))[0];
+    if (far) log.setDelivery('m5', tea.id, far.id);
+  }
 }

@@ -17,6 +17,7 @@ import type { City, Building, Lane, Streetlight, Prop, ParkingSpot } from '../wo
 import { SpatialGrid } from '../systems/SpatialGrid';
 import type { Aabb, Aabb3 } from '../systems/Collision';
 import { SHOPS, STALLS, type ShopDef, type StreetSection } from './data';
+import { CAR_RADIUS } from '../vehicles/VehicleModel';
 
 export const STREET_Z0 = -150;
 export const STREET_Z1 = 150;
@@ -64,14 +65,152 @@ export const MAP_HALF = 190;
  */
 export const NIGHT_Z0 = -46;
 export const NIGHT_Z1 = 46;
+/** Arcade columns are square, this wide, standing on the kerb line. */
+export const COLUMN_SIZE = 0.32;
+/**
+ * How far from the centre line a car's middle can go without touching a
+ * column. A car collides as a 1.9 m circle; at the old 3.2 m lane it was
+ * pressed against every column it passed, and each touch cost it 40% of its
+ * speed, so the whole street crawled at a third of a metre a second.
+ */
+export const CARRIAGEWAY_X = STREET_HALF - COLUMN_SIZE / 2 - CAR_RADIUS - 0.04;
 /**
  * Where the traffic runs. The lanes sit at the kerb and the middle of the
  * street is left clear to walk down, which is how a 骑楼 street actually
  * works: the cars keep to the sides and the people have the middle.
  */
-export const LANE_X = 3.2;
-/** The walking lane down the middle of the carriageway. */
-export const WALK_X = 1.7;
+export const LANE_X = CARRIAGEWAY_X;
+/** How far either side of itself a street car looks for someone to stop for. */
+export const STREET_WATCH = 1.38;
+/**
+ * People keep within this |x| of the centre line. A lane car's body reaches
+ * to LANE_X − 0.92 and it stops for anyone within STREET_WATCH of it, so this
+ * is the strip it passes without touching or stopping.
+ */
+export const CROWD_KERB_X = 1.0;
+
+/**
+ * The floor height at a point on 中山路: the 骑楼 arcade and the shop
+ * interiors are one step up from the carriageway; the alley mouth and
+ * everything past the shop backs are at road level.
+ */
+export function streetFloorAt(x: number, z: number): number {
+  const ax = Math.abs(x);
+  if (ax <= STREET_HALF || ax >= SHOP_BACK || Math.abs(z) > STREET_Z1) return 0;
+  if (x < 0 && Math.abs(z) < ALLEY_WIDTH / 2) return 0;
+  return ARCADE_RAISE;
+}
+
+/**
+ * The nearest point a car of radius `r` may stand on: inside the street it
+ * keeps to the carriageway. The column pitch is wider than a car, so the
+ * columns alone let a car slot into the arcade, half sunk in the pavement.
+ */
+export function carriagewayClamp(x: number, z: number, r: number): { x: number; z: number } {
+  if (Math.abs(z) > STREET_Z1) return { x, z };
+  const lim = Math.max(0, CARRIAGEWAY_X + CAR_RADIUS - r);
+  return { x: Math.max(-lim, Math.min(lim, x)), z };
+}
+
+/** Nominal distance between two arcade columns. */
+export const COLONNADE_SPACING = 4.4;
+
+/**
+ * The colonnade's runs along one side of the street, as [fromZ, toZ]. The
+ * west side is broken by the alley.
+ */
+export function colonnadeRuns(side: -1 | 1): [number, number][] {
+  return side > 0
+    ? [[STREET_Z0 + 1.2, STREET_Z1 - 0.6]]
+    : [[STREET_Z0 + 1.2, -ALLEY_WIDTH / 2 - 0.5], [ALLEY_WIDTH / 2 + 0.5, STREET_Z1 - 0.6]];
+}
+
+/** How many bays a run is split into. The pitch is the run divided evenly. */
+export function colonnadeBays(from: number, to: number): number {
+  return Math.max(2, Math.floor((to - from) / COLONNADE_SPACING));
+}
+
+/**
+ * Every arcade column's z on one side. The single source for both the
+ * columns you see and the columns you bump into: the colliders used to step
+ * a flat 4.4 m while the drawing divided each run evenly, and by mid-street
+ * the two were 1.7 m apart.
+ */
+export function colonnadeZs(side: -1 | 1): number[] {
+  const out: number[] = [];
+  for (const [from, to] of colonnadeRuns(side)) {
+    const n = colonnadeBays(from, to);
+    for (let i = 0; i <= n; i++) out.push(from + (i / n) * (to - from));
+  }
+  return out;
+}
+
+/** A scooter parked under the arcade, along the street. */
+export interface ParkedScooter {
+  x: number;
+  z: number;
+  heading: number;
+  /** The floor it stands on. */
+  y: number;
+}
+/** Footprint of a parked scooter: it is parked along the street. */
+export const SCOOTER_LENGTH = 1.85;
+export const SCOOTER_WIDTH = 0.7;
+
+/**
+ * Where the parked scooters go: a pair outside each of the warm shops, plus a
+ * spaced run down both sides so mid-street framing is not empty.
+ *
+ * Under the arcade, clear of the columns, on the raised pavement. A scooter
+ * is nearly two metres long: laid across the street it reached from the
+ * columns to the shopfronts, and parked at the shopfront it straddled a
+ * column — so it goes along the street, in the middle of the bay nearest to
+ * where it was asked for.
+ */
+export function parkedScooters(shops: readonly { x: number; z: number; nx: number; nightOnly?: boolean; def: { id: string } }[]): ParkedScooter[] {
+  const WARM = new Set(['fuji', 'zhongshan-fenjiao', 'rongji', 'hengzhou']);
+  const PARK_X = STREET_HALF + 0.95;
+  const heading = Math.PI / 2;
+  const bay = (side: -1 | 1, z: number): number => {
+    let best = z;
+    let bestD = Infinity;
+    for (const [from, to] of colonnadeRuns(side)) {
+      const n = colonnadeBays(from, to);
+      for (let i = 0; i < n; i += 1) {
+        const mid = from + ((i + 0.5) / n) * (to - from);
+        const d = Math.abs(mid - z);
+        if (d < bestD) {
+          bestD = d;
+          best = mid;
+        }
+      }
+    }
+    return best;
+  };
+  const out: ParkedScooter[] = [];
+  const add = (side: -1 | 1, z: number): void => {
+    const at = bay(side, z);
+    // The night-market stalls take this stretch of the arcade after dark.
+    if (at + SCOOTER_LENGTH / 2 > NIGHT_Z0 && at - SCOOTER_LENGTH / 2 < NIGHT_Z1) return;
+    // Two asks can land in the same bay; one scooter per bay.
+    if (out.some((s) => Math.sign(s.x) === side && Math.abs(s.z - at) < 0.01)) return;
+    out.push({ x: side * PARK_X, z: at, heading, y: ARCADE_RAISE });
+  };
+  for (const unit of shops) {
+    if (!WARM.has(unit.def.id) || unit.nightOnly) continue;
+    // nx points from the shop into the street, so -nx is the shop's own side.
+    const side = (-unit.nx >= 0 ? 1 : -1) as -1 | 1;
+    add(side, unit.z - 1.1);
+    add(side, unit.z + 1.1);
+  }
+  for (const side of [-1, 1] as const) {
+    for (let z = STREET_Z0 + 25; z < STREET_Z1 - 25; z += 45) {
+      add(side, z - 0.9);
+      add(side, z + 0.9);
+    }
+  }
+  return out;
+}
 
 /** Background cross streets, outside the barriers. */
 export const MINZU_Z = -168;
@@ -142,6 +281,8 @@ export interface NanningCity extends City {
   buildings: NanningBuilding[];
   shops: ShopUnit[];
   stalls: Stall[];
+  /** Scooters parked under the arcade: drawn by the scenery, solid here. */
+  scooters: ParkedScooter[];
   zones: AreaZone[];
   alley: Alley;
   surfaceQuads: { x: number; z: number; w: number; d: number; kind: 'bluestone' | 'asphalt' | 'plaza' | 'riverside' }[];
@@ -380,12 +521,19 @@ export function generateNanningCity(seed = 1945): NanningCity {
   pushArcade(-1, STREET_Z0, -ALLEY_WIDTH / 2);
   pushArcade(-1, ALLEY_WIDTH / 2, STREET_Z1);
 
-  // Columns on the carriageway edge of the arcade. Same spacing as the scenery.
-  for (let z = STREET_Z0 + 1.2; z < STREET_Z1 - 0.6; z += 4.4) {
-    for (const side of [-1, 1] as const) {
-      if (side < 0 && Math.abs(z) < ALLEY_WIDTH / 2 + 0.4) continue;
-      addSolid(rect(side * STREET_HALF, z, 0.32, 0.32), 3.15);
-    }
+  // Columns on the carriageway edge of the arcade, exactly where the
+  // colonnade draws them.
+  for (const side of [-1, 1] as const) {
+    for (const z of colonnadeZs(side)) addSolid(rect(side * STREET_HALF, z, COLUMN_SIZE, COLUMN_SIZE), 3.15);
+  }
+
+  // Scooters parked under the arcade are things you walk round, not through.
+  // Low enough to hop on, and they never pull the camera in.
+  const scooters = parkedScooters(shops);
+  for (const s of scooters) {
+    const box = rect(s.x, s.z, SCOOTER_WIDTH, SCOOTER_LENGTH);
+    colliders.push(box);
+    heightBoxes.push(volume(box, 0, ARCADE_RAISE + 1.0, 'solid', false));
   }
 
   // ── Dead-end alley walls (west). Shop boxes already stop at the mouth. ──
@@ -458,14 +606,17 @@ export function generateNanningCity(seed = 1945): NanningCity {
   // arcade on both sides, not a boulevard. They watch a narrow corridor for
   // people: on this street a car should brake for someone stepping into the
   // road, not for everyone standing in front of a shop.
+  // A car watches as wide as its body can touch someone (0.92 m half-width
+  // plus a person) and no wider, so the people walking the middle of the
+  // street do not stop it.
   const lanes: Lane[] = [
     {
       axis: 'z', fixed: -LANE_X, dir: 1,
-      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: 1.1, cruise: 5.4, weight: 4,
+      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: STREET_WATCH, cruise: 5.4, weight: 4,
     },
     {
       axis: 'z', fixed: LANE_X, dir: -1,
-      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: 1.1, cruise: 5.4, weight: 4,
+      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: STREET_WATCH, cruise: 5.4, weight: 4,
     },
     { axis: 'x', fixed: MINZU_Z - 3.2, dir: 1 },
     { axis: 'x', fixed: MINZU_Z + 3.2, dir: -1 },
@@ -510,6 +661,7 @@ export function generateNanningCity(seed = 1945): NanningCity {
     carSpawn: { x: 24, z: MINZU_Z, heading: 0 },
     shops,
     stalls,
+    scooters,
     zones,
     alley,
     surfaceQuads,

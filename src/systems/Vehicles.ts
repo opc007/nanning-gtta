@@ -3,7 +3,7 @@ import type { City, Lane } from '../world/City';
 import { createRng } from '../core/rng';
 import { damp, lerp, angleLerp, safeApproachSpeed, leadTime, pursuitSpeed } from '../core/math';
 import { makeCar, makeEbike, EBIKE_SHAPE, CAR_SHAPES, type CarShape } from '../render/Assets';
-import { circleOverlap, nearestIndex, resolveCarImpulse, segmentBlocked, type Aabb } from './Collision';
+import { nearestIndex, resolveCarImpulse, segmentBlocked, type Aabb } from './Collision';
 import { Debris } from './Debris';
 import { Smoke } from './Smoke';
 import { World, defineComponent } from '../ecs/World';
@@ -14,6 +14,7 @@ import {
   lateralSpeedOf,
   crashDamage,
   CAR_MAX_HEALTH,
+  CAR_RADIUS,
   type VehicleInput,
 } from '../vehicles/VehicleModel';
 import { PROFILES, INTERCEPTOR, PLAYER_PROFILE, type CarProfile } from '../vehicles/profiles';
@@ -64,7 +65,6 @@ const PLAYER_COLOR = 0x10a0c8;
 // palette is light enough that every car on the street reads as a car.
 const TRAFFIC_COLORS = [0xb23a3a, 0x3a6db2, 0xd9b44a, 0x4ab36a, 0xcccccc, 0x9aa0a6, 0xc06a2a, 0x7a5fb0];
 
-const CAR_RADIUS = 1.9;
 const LANE_CORRECT = 2.2; // how hard AI steers back to lane centerline
 const AI_RECOVER = 2.6; // how fast AI velocity returns to cruise after a hit
 const PARK_FRICTION = 1.8; // how fast an abandoned/shoved car coasts to rest
@@ -88,6 +88,27 @@ const TRAFFIC_PROFILES = PROFILES.filter(
 /** A car's footprint: it is four metres long and not two metres round. */
 const CAR_HALF_LEN = 2.05;
 const CAR_HALF_WID = 0.92;
+/** An 电瓶车 is a person-sized thing, not a car. */
+const EBIKE_HALF_LEN = 0.95;
+const EBIKE_HALF_WID = 0.38;
+
+/**
+ * A point in a car's own frame: how far along its nose, and to its right —
+ * with the half-size of the body it is measured against.
+ */
+function bodyLocal(c: Car, x: number, z: number): { along: number; side: number; halfLen: number; halfWid: number } {
+  const dx = x - c.x;
+  const dz = z - c.z;
+  const cos = Math.cos(c.heading);
+  const sin = Math.sin(c.heading);
+  const bike = c.shapeId === EBIKE_SHAPE.id;
+  return {
+    along: dx * cos - dz * sin,
+    side: dx * sin + dz * cos,
+    halfLen: bike ? EBIKE_HALF_LEN : CAR_HALF_LEN,
+    halfWid: bike ? EBIKE_HALF_WID : CAR_HALF_WID,
+  };
+}
 
 /**
  * Do two cars overlap, as boxes rather than as circles?
@@ -96,6 +117,9 @@ const CAR_HALF_WID = 0.92;
  * clear with their centres 2.4 m apart — which is the length of one car. A
  * green one drove straight into a brown one. Boxes, each in its own frame,
  * do not have that problem.
+ *
+ * The normal points from b to a, as `circleOverlap`'s does: `collide` pushes
+ * a along it and reads a negative relative speed along it as closing.
  */
 function obbOverlap(a: Car, b: Car): { nx: number; nz: number; depth: number } | null {
   const dx = b.x - a.x;
@@ -106,9 +130,15 @@ function obbOverlap(a: Car, b: Car): { nx: number; nz: number; depth: number } |
     [Math.cos(b.heading), -Math.sin(b.heading)],
     [Math.sin(b.heading), Math.cos(b.heading)],
   ];
-  const radius = (c: Car, ux: number, uz: number): number =>
-    CAR_HALF_LEN * Math.abs(ux * Math.cos(c.heading) - uz * Math.sin(c.heading)) +
-    CAR_HALF_WID * Math.abs(ux * Math.sin(c.heading) + uz * Math.cos(c.heading));
+  // An e-bike is its own size: as a car-sized box it overlapped the car in the
+  // next lane and was shoved a metre sideways every step.
+  const radius = (c: Car, ux: number, uz: number): number => {
+    const bike = c.shapeId === EBIKE_SHAPE.id;
+    return (
+      (bike ? EBIKE_HALF_LEN : CAR_HALF_LEN) * Math.abs(ux * Math.cos(c.heading) - uz * Math.sin(c.heading)) +
+      (bike ? EBIKE_HALF_WID : CAR_HALF_WID) * Math.abs(ux * Math.sin(c.heading) + uz * Math.cos(c.heading))
+    );
+  };
   let minDepth = Infinity;
   let nx = 0;
   let nz = 0;
@@ -118,14 +148,18 @@ function obbOverlap(a: Car, b: Car): { nx: number; nz: number; depth: number } |
     if (overlap <= 0) return null; // a separating axis: they are clear
     if (overlap < minDepth) {
       minDepth = overlap;
-      const s = dist < 0 ? -1 : 1;
+      const s = dist < 0 ? 1 : -1;
       nx = ux * s;
       nz = uz * s;
     }
   }
   return { nx, nz, depth: minDepth };
 }
-const PED_REACH = CAR_RADIUS + 0.5; // contact distance for running a pedestrian over
+// Both reach further than a person's radius (0.35): resolveActor parks the
+// on-foot player exactly a radius off the body, so an equal reach could never
+// land. The flank stays under 0.48 so the crowd's strip is never touched.
+const PED_MARGIN = 0.45;
+const PED_REACH_END = 0.6;
 
 const POLICE_COLOR = 0x12131c;
 const POLICE_POOL = 5; // one per wanted star
@@ -136,6 +170,9 @@ const POLICE_ACCEL = 5; // how hard cruisers wind up to their chase speed
 const POLICE_SPAWN_DIST = 72; // how far from the player a cruiser appears
 const POLICE_LEASH = 150; // a cop that falls beyond this is re-summoned near the player
 const POLICE_SIGHT = 70; // how far a cop can see the player (for the wanted cooldown)
+const POLICE_ARREST_GAP = 4; // an on-foot arrest: stop this far short (inside main's bust radius)
+const POLICE_ARREST_DECEL = 9; // braking authority used to pull up for an arrest
+const POLICE_ARREST_QUARRY_SPEED = 5; // m/s: anything slower is arrested, not rammed (main's BUST_SPEED)
 // Steering-behavior weights (Reynolds): blended into a desired direction.
 const POLICE_LEAD = 1.2; // s of interception lead, capped
 const POLICE_PURSUE_W = 1.0;
@@ -172,6 +209,21 @@ export class Vehicles {
   private curInput: VehicleInput | null = null;
   private curPedestrian: { x: number; z: number } | null = null;
   private curChase: { x: number; z: number; vx?: number; vz?: number } | null = null;
+  /** Other people on the street the traffic brakes for, as well as the player. */
+  private bystanders: readonly { x: number; z: number }[] = [];
+
+  /** Hand the traffic the people it should stop for. Read every step. */
+  setBystanders(people: readonly { x: number; z: number }[]): void {
+    this.bystanders = people;
+  }
+
+  /** Where traffic and police may drive: returns the nearest drivable point. */
+  private road: ((x: number, z: number, r: number) => { x: number; z: number }) | null = null;
+
+  /** Keep traffic and police on the carriageway. The player's car is free. */
+  setRoad(fn: ((x: number, z: number, r: number) => { x: number; z: number }) | null): void {
+    this.road = fn;
+  }
 
   constructor(
     scene: THREE.Scene,
@@ -392,13 +444,9 @@ export class Vehicles {
       }
     }
 
-    if (pedestrian) {
-      const ahead =
-        lane.axis === 'x'
-          ? (pedestrian.x - car.x) * lane.dir
-          : (pedestrian.z - car.z) * lane.dir;
-      const sideways =
-        lane.axis === 'x' ? Math.abs(pedestrian.z - car.z) : Math.abs(pedestrian.x - car.x);
+    const brakeFor = (p: { x: number; z: number }): void => {
+      const ahead = lane.axis === 'x' ? (p.x - car.x) * lane.dir : (p.z - car.z) * lane.dir;
+      const sideways = lane.axis === 'x' ? Math.abs(p.z - car.z) : Math.abs(p.x - car.x);
       if (ahead > 0 && sideways < watch) {
         const safe = safeApproachSpeed(ahead - PED_STOP_GAP, PED_BRAKE_DECEL);
         if (safe < cruise) {
@@ -406,7 +454,9 @@ export class Vehicles {
           rate = PED_BRAKE_RATE;
         }
       }
-    }
+    };
+    if (pedestrian) brakeFor(pedestrian);
+    for (const p of this.bystanders) brakeFor(p);
 
     const lateral = lane.axis === 'x' ? car.z - lane.fixed : car.x - lane.fixed;
     const alongV = lane.dir * cruise;
@@ -434,8 +484,14 @@ export class Vehicles {
       if (!includePlayer && i === this.playerIndex) continue;
       const c = this.cars[i];
       if (!includePolice && c.role === 'police') continue;
+      // Against the body, not the 1.9 m collision circle: the circle reached
+      // across the walking strip, and every car that passed knocked down
+      // the people walking down the middle of the street.
+      const b = bodyLocal(c, px, pz);
+      if (Math.abs(b.along) >= b.halfLen + PED_REACH_END || Math.abs(b.side) >= b.halfWid + PED_MARGIN) continue;
       const dist = Math.hypot(c.x - px, c.z - pz);
-      if (dist >= PED_REACH) continue;
+      // A car driving away from you does not run you over.
+      if (c.vx * (px - c.x) + c.vz * (pz - c.z) < 0) continue;
       const speed = Math.hypot(c.vx, c.vz);
       if (!best || speed > best.speed) {
         const d = dist || 1e-3;
@@ -524,7 +580,16 @@ export class Vehicles {
 
     // Chase speed rubber-bands with the gap so a fast quarry can't just leave
     // them standing; capped under the player's top speed.
-    const chaseSpeed = pursuitSpeed(gap, POLICE_SPEED, POLICE_MAX_SPEED, POLICE_RUBBERBAND);
+    let chaseSpeed = pursuitSpeed(gap, POLICE_SPEED, POLICE_MAX_SPEED, POLICE_RUBBERBAND);
+    // On foot you are arrested, not rammed: pull up short of you. Arriving at
+    // full chase speed it hit whatever stood next to you — the scooter you had
+    // just got off was flung into you at 20 m/s, and a one-star theft was WASTED.
+    // A crawling vehicle gets the same: rammed at 33 m/s, a 60 kg e-bike went
+    // through whoever stood in front of it. Pulled up within BUST_RADIUS, the
+    // slow quarry is busted instead.
+    if (this.curPedestrian || Math.hypot(tvx, tvz) < POLICE_ARREST_QUARRY_SPEED) {
+      chaseSpeed = Math.min(chaseSpeed, safeApproachSpeed(gap - POLICE_ARREST_GAP, POLICE_ARREST_DECEL));
+    }
 
     // Pursuit: aim where the player will be, not where they are.
     const lead = leadTime(gap, chaseSpeed, Math.hypot(tvx, tvz), POLICE_LEAD);
@@ -581,10 +646,27 @@ export class Vehicles {
 
   /** Drop a cruiser at the spawn radius around the target, in a random direction. */
   private placeNear(car: Car, target: { x: number; z: number }, city: City): void {
-    const ang = Math.random() * Math.PI * 2;
+    const start = Math.random() * Math.PI * 2;
     const b = city.half - 4;
-    car.x = car.px = Math.max(-b, Math.min(b, target.x + Math.cos(ang) * POLICE_SPAWN_DIST));
-    car.z = car.pz = Math.max(-b, Math.min(b, target.z + Math.sin(ang) * POLICE_SPAWN_DIST));
+    const at = (ang: number) => ({
+      x: Math.max(-b, Math.min(b, target.x + Math.cos(ang) * POLICE_SPAWN_DIST)),
+      z: Math.max(-b, Math.min(b, target.z + Math.sin(ang) * POLICE_SPAWN_DIST)),
+    });
+    // On a narrow street most directions land inside a building, and a
+    // cruiser dropped there drives out through the wall. Take the first
+    // direction that is open road.
+    let spot = at(start);
+    for (let k = 0; k < 16; k++) {
+      const p = at(start + (k / 16) * Math.PI * 2);
+      const r = city.grid.resolve(p.x, p.z, CAR_RADIUS);
+      const onRoad = this.road ? this.road(p.x, p.z, CAR_RADIUS) : p;
+      if (Math.hypot(r.x - p.x, r.z - p.z) < 1e-3 && Math.hypot(onRoad.x - p.x, onRoad.z - p.z) < 1e-3) {
+        spot = p;
+        break;
+      }
+    }
+    car.x = car.px = spot.x;
+    car.z = car.pz = spot.z;
     car.vx = car.vz = 0;
     car.heading = car.ph = 0;
   }
@@ -657,6 +739,21 @@ export class Vehicles {
         }
         car.vx *= 0.6;
         car.vz *= 0.6;
+      }
+      if (this.road && i !== this.playerIndex && (car.role === 'ai' || car.role === 'police')) {
+        const kept = this.road(car.x, car.z, CAR_RADIUS);
+        const kx = kept.x - car.x;
+        const kz = kept.z - car.z;
+        const kl = Math.hypot(kx, kz);
+        if (kl > 1e-6) {
+          const into = (car.vx * kx + car.vz * kz) / kl;
+          if (into < 0) {
+            car.vx -= (into * kx) / kl;
+            car.vz -= (into * kz) / kl;
+          }
+          car.x = kept.x;
+          car.z = kept.z;
+        }
       }
     }
 
@@ -757,10 +854,21 @@ export class Vehicles {
     let rz = z;
     for (const c of this.cars) {
       if (!c.active) continue;
-      const o = circleOverlap(rx, rz, c.x, c.z, radius + CAR_RADIUS);
-      if (o) {
-        rx += o.nx * o.depth;
-        rz += o.nz * o.depth;
+      // Out of the body by the shorter way: off the side or off an end.
+      const b = bodyLocal(c, rx, rz);
+      const outAlong = b.halfLen + radius - Math.abs(b.along);
+      const outSide = b.halfWid + radius - Math.abs(b.side);
+      if (outAlong <= 0 || outSide <= 0) continue;
+      const cos = Math.cos(c.heading);
+      const sin = Math.sin(c.heading);
+      if (outAlong < outSide) {
+        const d = (b.along < 0 ? -1 : 1) * outAlong;
+        rx += cos * d;
+        rz -= sin * d;
+      } else {
+        const d = (b.side < 0 ? -1 : 1) * outSide;
+        rx += sin * d;
+        rz += cos * d;
       }
     }
     return { x: rx, z: rz };
@@ -776,6 +884,12 @@ export class Vehicles {
     if (this.playerIndex === null) return null;
     const p = this.cars[this.playerIndex].profile;
     return `${p.manufacturer} ${p.model}`;
+  }
+
+  /** Body shape of the vehicle you're driving (`'ebike'`, a car shape), or null on foot. */
+  playerShapeId(): string | null {
+    if (this.playerIndex === null) return null;
+    return this.cars[this.playerIndex].shapeId;
   }
 
   /** Top speed of the current car (for engine-pitch normalization), or a default. */
