@@ -256,6 +256,14 @@ export class NnHUD {
     if (touch) {
       this.layoutTouch();
       window.addEventListener('resize', () => this.layoutTouch());
+    } else {
+      // The wallet grows a line when you owe or are owed; a fixed offset put
+      // the waypoint pill over the money.
+      new ResizeObserver(() => {
+        const top = 20 + walletBox.offsetHeight + 10;
+        this.wpEl.style.bottom = `${top}px`;
+        this.gigEl.style.bottom = `${top + 42}px`;
+      }).observe(walletBox);
     }
   }
 
