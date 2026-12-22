@@ -15,9 +15,9 @@ import {
   type NanningCity,
 } from '../nanning/layout';
 import { hourFromDay, nightMarketOpen } from '../nanning/clock';
-import { pickDebtors } from '../nanning/debtors';
+import { DEBTOR_NAMES, pickDebtors } from '../nanning/debtors';
 import { makeGig, type Gig } from '../nanning/gig';
-import { matchesShop } from '../nanning/missionLogic';
+import { matchesShop, rerouteDelivery } from '../nanning/missionLogic';
 import { addNanningScenery, updateNanningScenery, addBanyans, type BarrierSegment } from '../nanning/scenery';
 import { Shops, type ShopEvent, type ShopState } from '../nanning/shops';
 import { NnHUD } from '../ui/NnHUD';
@@ -83,6 +83,8 @@ export class NanningSession {
   gigsDone = 0;
 
   private gigSeed = 0;
+  /** The job that was active last tick, to notice when a new one starts. */
+  private lastJob: string | null = null;
   private readonly gigBeacon: THREE.Group;
 
   private debtor: ReturnType<Crowd['nearestDebtor']> = null;
@@ -124,6 +126,10 @@ export class NanningSession {
       pickDebtors(city.shops, seed, DEBTOR_COUNT),
       opts.touch ? 8 : 16,
     );
+    this.crowd.setResolver((x, z, r) => {
+      const p = city.grid.resolve(x, z, r);
+      return this.resolveBarriers(p.x, p.z, r);
+    });
     this.radarGeometry = this.buildRadarGeometry(city);
 
     // The gig's drop-off marker: the job marker's ring and beam, in a
@@ -414,7 +420,13 @@ export class NanningSession {
     this.debtor = onFoot ? this.crowd.nearestDebtor(px, pz) : null;
     // The 收数 job points at the nearest neighbour who still owes you money.
     const active = this.missions.active;
-    if (active && active.objectives.some((o) => o.kind === 'talk')) {
+    if ((active?.id ?? null) !== this.lastJob) {
+      this.lastJob = active?.id ?? null;
+      if (active?.delivery) this.rerouteDelivery(active.id);
+    }
+    const talk = active?.objectives.find((o) => o.kind === 'talk');
+    if (active && talk) {
+      this.crowd.ensureDebtors(talk.need - talk.got, DEBTOR_NAMES);
       const debtor = this.crowd.nearestDebtor(px, pz, 400);
       if (debtor) this.missions.setWaypoint(active.id, debtor.x, debtor.z);
     }
@@ -460,8 +472,19 @@ export class NanningSession {
    * the kind an objective still needs are fewer than the objective needs.
    */
   private unblock(): void {
+    // A gig whose drop-off is now a wreck can never be handed in, and while
+    // it is in hand T refuses a new one — so the order is simply off.
+    if (this.gig && this.shops.states.find((s) => s.unit.id === this.gig?.dropoffId)?.broken) {
+      this.hud.toast(`${this.gig.dropoffName} 烂咗，跑腿单冇咗`, '#ff8a5a');
+      this.gig = null;
+      this.syncBeacon();
+    }
     const m = this.missions.active;
     if (!m) return;
+    if (m.delivery) {
+      this.rerouteDelivery(m.id);
+      return;
+    }
     for (const o of m.objectives) {
       if (o.kind !== 'eat' && o.kind !== 'drink' && o.kind !== 'snack') continue;
       const left = o.need - o.got;
@@ -471,6 +494,39 @@ export class NanningSession {
       const dropped = this.missions.skip(m.id);
       if (dropped) this.hud.toast(`「${dropped.title}」做唔成：铺头砸烂晒`, '#ff8a5a');
       return;
+    }
+  }
+
+  /**
+   * The delivery job's shops got smashed: move it to shops still standing,
+   * and point the marker at wherever the player has to go next. Only when the
+   * whole street is wrecked is the job dropped.
+   */
+  private rerouteDelivery(id: string): void {
+    const spec = this.missions.delivery();
+    if (!spec) return;
+    const shops = this.shops.states.map((s) => ({
+      id: s.unit.id, x: s.unit.x, z: s.unit.z, kind: s.unit.def.kind,
+      broken: s.broken, nightOnly: s.unit.nightOnly,
+    }));
+    const route = rerouteDelivery(spec, shops, !!this.delivery);
+    if (!route) {
+      this.delivery = null;
+      const dropped = this.missions.skip(id);
+      if (dropped) this.hud.toast(`「${dropped.title}」做唔成：铺头砸烂晒`, '#ff8a5a');
+      return;
+    }
+    if (route.pickupShopId === spec.pickupShopId && route.dropoffShopId === spec.dropoffShopId) return;
+    this.missions.setDelivery(id, route.pickupShopId, route.dropoffShopId);
+    const drop = this.shops.states.find((s) => s.unit.id === route.dropoffShopId)!;
+    if (this.delivery) {
+      this.delivery = { ...this.delivery, dropoffId: drop.unit.id, dropoffName: drop.unit.def.name };
+      this.missions.setWaypoint(id, drop.unit.x, drop.unit.z);
+      this.hud.toast(`铺头烂咗，改送去 ${drop.unit.def.name}`, '#ffd24a');
+    } else {
+      const pick = this.shops.states.find((s) => s.unit.id === route.pickupShopId)!;
+      this.missions.setWaypoint(id, pick.unit.x, pick.unit.z);
+      this.hud.toast(`改去 ${pick.unit.def.name} 接单`, '#ffd24a');
     }
   }
 

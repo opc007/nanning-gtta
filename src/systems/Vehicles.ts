@@ -172,6 +172,21 @@ export class Vehicles {
   private curInput: VehicleInput | null = null;
   private curPedestrian: { x: number; z: number } | null = null;
   private curChase: { x: number; z: number; vx?: number; vz?: number } | null = null;
+  /** Other people on the street the traffic brakes for, as well as the player. */
+  private bystanders: readonly { x: number; z: number }[] = [];
+
+  /** Hand the traffic the people it should stop for. Read every step. */
+  setBystanders(people: readonly { x: number; z: number }[]): void {
+    this.bystanders = people;
+  }
+
+  /** Where traffic and police may drive: returns the nearest drivable point. */
+  private road: ((x: number, z: number, r: number) => { x: number; z: number }) | null = null;
+
+  /** Keep traffic and police on the carriageway. The player's car is free. */
+  setRoad(fn: ((x: number, z: number, r: number) => { x: number; z: number }) | null): void {
+    this.road = fn;
+  }
 
   constructor(
     scene: THREE.Scene,
@@ -392,13 +407,9 @@ export class Vehicles {
       }
     }
 
-    if (pedestrian) {
-      const ahead =
-        lane.axis === 'x'
-          ? (pedestrian.x - car.x) * lane.dir
-          : (pedestrian.z - car.z) * lane.dir;
-      const sideways =
-        lane.axis === 'x' ? Math.abs(pedestrian.z - car.z) : Math.abs(pedestrian.x - car.x);
+    const brakeFor = (p: { x: number; z: number }): void => {
+      const ahead = lane.axis === 'x' ? (p.x - car.x) * lane.dir : (p.z - car.z) * lane.dir;
+      const sideways = lane.axis === 'x' ? Math.abs(p.z - car.z) : Math.abs(p.x - car.x);
       if (ahead > 0 && sideways < watch) {
         const safe = safeApproachSpeed(ahead - PED_STOP_GAP, PED_BRAKE_DECEL);
         if (safe < cruise) {
@@ -406,7 +417,9 @@ export class Vehicles {
           rate = PED_BRAKE_RATE;
         }
       }
-    }
+    };
+    if (pedestrian) brakeFor(pedestrian);
+    for (const p of this.bystanders) brakeFor(p);
 
     const lateral = lane.axis === 'x' ? car.z - lane.fixed : car.x - lane.fixed;
     const alongV = lane.dir * cruise;
@@ -581,10 +594,27 @@ export class Vehicles {
 
   /** Drop a cruiser at the spawn radius around the target, in a random direction. */
   private placeNear(car: Car, target: { x: number; z: number }, city: City): void {
-    const ang = Math.random() * Math.PI * 2;
+    const start = Math.random() * Math.PI * 2;
     const b = city.half - 4;
-    car.x = car.px = Math.max(-b, Math.min(b, target.x + Math.cos(ang) * POLICE_SPAWN_DIST));
-    car.z = car.pz = Math.max(-b, Math.min(b, target.z + Math.sin(ang) * POLICE_SPAWN_DIST));
+    const at = (ang: number) => ({
+      x: Math.max(-b, Math.min(b, target.x + Math.cos(ang) * POLICE_SPAWN_DIST)),
+      z: Math.max(-b, Math.min(b, target.z + Math.sin(ang) * POLICE_SPAWN_DIST)),
+    });
+    // On a narrow street most directions land inside a building, and a
+    // cruiser dropped there drives out through the wall. Take the first
+    // direction that is open road.
+    let spot = at(start);
+    for (let k = 0; k < 16; k++) {
+      const p = at(start + (k / 16) * Math.PI * 2);
+      const r = city.grid.resolve(p.x, p.z, CAR_RADIUS);
+      const onRoad = this.road ? this.road(p.x, p.z, CAR_RADIUS) : p;
+      if (Math.hypot(r.x - p.x, r.z - p.z) < 1e-3 && Math.hypot(onRoad.x - p.x, onRoad.z - p.z) < 1e-3) {
+        spot = p;
+        break;
+      }
+    }
+    car.x = car.px = spot.x;
+    car.z = car.pz = spot.z;
     car.vx = car.vz = 0;
     car.heading = car.ph = 0;
   }
@@ -657,6 +687,21 @@ export class Vehicles {
         }
         car.vx *= 0.6;
         car.vz *= 0.6;
+      }
+      if (this.road && i !== this.playerIndex && (car.role === 'ai' || car.role === 'police')) {
+        const kept = this.road(car.x, car.z, CAR_RADIUS);
+        const kx = kept.x - car.x;
+        const kz = kept.z - car.z;
+        const kl = Math.hypot(kx, kz);
+        if (kl > 1e-6) {
+          const into = (car.vx * kx + car.vz * kz) / kl;
+          if (into < 0) {
+            car.vx -= (into * kx) / kl;
+            car.vz -= (into * kz) / kl;
+          }
+          car.x = kept.x;
+          car.z = kept.z;
+        }
       }
     }
 
@@ -776,6 +821,12 @@ export class Vehicles {
     if (this.playerIndex === null) return null;
     const p = this.cars[this.playerIndex].profile;
     return `${p.manufacturer} ${p.model}`;
+  }
+
+  /** Body shape of the vehicle you're driving (`'ebike'`, a car shape), or null on foot. */
+  playerShapeId(): string | null {
+    if (this.playerIndex === null) return null;
+    return this.cars[this.playerIndex].shapeId;
   }
 
   /** Top speed of the current car (for engine-pitch normalization), or a default. */

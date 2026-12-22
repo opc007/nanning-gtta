@@ -96,6 +96,11 @@ export class Missions {
     this.syncMarker();
   }
 
+  /** Point a delivery job at a different pair of shops. */
+  setDelivery(id: string, pickupShopId: string, dropoffShopId: string): void {
+    this.log.setDelivery(id, pickupShopId, dropoffShopId);
+  }
+
   /** Drop a job that can no longer be done. */
   skip(id: string): Mission | null {
     const m = this.log.skip(id);

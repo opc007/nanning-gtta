@@ -8,7 +8,12 @@ import {
   STREET_HALF,
   STREET_Z0,
   STREET_Z1,
+  SCOOTER_LENGTH,
+  SCOOTER_WIDTH,
+  carriagewayClamp,
+  colonnadeZs,
   generateNanningCity,
+  streetFloorAt,
   type NanningCity,
 } from './layout';
 import { hourFromDay, nightMarketOpen } from './clock';
@@ -24,6 +29,88 @@ const sig = (c: NanningCity): string =>
     center: c.center,
     car: c.carSpawn,
   });
+
+describe('the floor under your feet', () => {
+  it('is the road on the carriageway and a step up under the arcade', () => {
+    expect(streetFloorAt(0, 0)).toBe(0);
+    expect(streetFloorAt(STREET_HALF - 0.1, 60)).toBe(0);
+    expect(streetFloorAt(STREET_HALF + ARCADE_DEPTH / 2, 60)).toBe(ARCADE_RAISE);
+    expect(streetFloorAt(-(STREET_HALF + ARCADE_DEPTH / 2), -60)).toBe(ARCADE_RAISE);
+    // Inside a shop, level with the arcade.
+    expect(streetFloorAt(STREET_HALF + ARCADE_DEPTH + SHOP_DEPTH / 2, 60)).toBe(ARCADE_RAISE);
+  });
+
+  it('is road level in the alley mouth and past the street ends', () => {
+    expect(streetFloorAt(-(STREET_HALF + 1), 0)).toBe(0);
+    expect(streetFloorAt(-(STREET_HALF + ALLEY_DEPTH - 1), ALLEY_WIDTH / 2 - 0.2)).toBe(0);
+    expect(streetFloorAt(STREET_HALF + 1, STREET_Z1 + 5)).toBe(0);
+    expect(streetFloorAt(STREET_HALF + 1, STREET_Z0 - 5)).toBe(0);
+  });
+});
+
+describe('the arcade columns', () => {
+  const city = generateNanningCity(1945);
+  const columns = (side: -1 | 1) =>
+    city.colliders
+      .filter((b) => Math.abs((b.minX + b.maxX) / 2 - side * STREET_HALF) < 1e-6 && b.maxX - b.minX < 0.4)
+      .map((b) => (b.minZ + b.maxZ) / 2)
+      .sort((a, b) => a - b);
+
+  it('collide exactly where the colonnade draws them, all the way down the street', () => {
+    for (const side of [-1, 1] as const) {
+      const drawn = colonnadeZs(side);
+      const solid = columns(side);
+      expect(solid.length).toBe(drawn.length);
+      for (let i = 0; i < drawn.length; i++) expect(Math.abs(solid[i] - drawn[i])).toBeLessThan(1e-6);
+    }
+  });
+
+  it('leave the alley mouth open', () => {
+    for (const z of colonnadeZs(-1)) expect(Math.abs(z)).toBeGreaterThan(ALLEY_WIDTH / 2);
+  });
+});
+
+describe('the carriageway', () => {
+  it('keeps a car out of the arcade inside the street, and leaves the cross streets alone', () => {
+    const r = 1.9;
+    expect(carriagewayClamp(5.12, -146.36, r).x).toBeCloseTo(STREET_HALF - r, 5);
+    expect(carriagewayClamp(-6, 40, r).x).toBeCloseTo(-(STREET_HALF - r), 5);
+    expect(carriagewayClamp(1, 40, r)).toEqual({ x: 1, z: 40 });
+    expect(carriagewayClamp(30, -170, r)).toEqual({ x: 30, z: -170 });
+  });
+});
+
+describe('the parked scooters', () => {
+  const city = generateNanningCity(1945);
+
+  it('are solid, between the columns, and leave the arcade walkway open', () => {
+    expect(city.scooters.length).toBeGreaterThan(0);
+    for (const s of city.scooters) {
+      const side = Math.sign(s.x) as -1 | 1;
+      // Something stands there: walking into one pushes you out.
+      const hit = city.grid.resolve(s.x, s.z, 0.3);
+      expect(Math.hypot(hit.x - s.x, hit.z - s.z)).toBeGreaterThan(0.1);
+      // Clear of every column.
+      for (const z of colonnadeZs(side)) {
+        expect(Math.abs(z - s.z)).toBeGreaterThan(SCOOTER_LENGTH / 2 + 0.16);
+      }
+      // A person still fits between the scooter and the shopfront.
+      const gap = STREET_HALF + ARCADE_DEPTH - (Math.abs(s.x) + SCOOTER_WIDTH / 2);
+      expect(gap).toBeGreaterThan(1.2);
+      expect(s.y).toBe(ARCADE_RAISE);
+    }
+  });
+
+  it('never park two in the same spot', () => {
+    const s = city.scooters;
+    for (let i = 0; i < s.length; i++) {
+      for (let j = i + 1; j < s.length; j++) {
+        const apart = Math.abs(s[i].x - s[j].x) > SCOOTER_WIDTH || Math.abs(s[i].z - s[j].z) > SCOOTER_LENGTH;
+        expect(apart).toBe(true);
+      }
+    }
+  });
+});
 
 describe('中山路 layout', () => {
   const city = generateNanningCity(1945);
@@ -80,7 +167,8 @@ describe('中山路 layout', () => {
     expect(spawn.x).toBeCloseTo(city.center.x, 2);
     expect(spawn.z).toBeCloseTo(city.center.z, 2);
 
-    const arcadeX = STREET_HALF + ARCADE_DEPTH / 2;
+    // The walkway along the shopfronts; parked scooters stand on the kerb side.
+    const arcadeX = STREET_HALF + ARCADE_DEPTH - 0.8;
     const arcade = city.grid.resolve(arcadeX, -80, 0.35);
     expect(arcade.x).toBeCloseTo(arcadeX, 2);
 

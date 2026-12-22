@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MissionLog, STREET_MISSIONS, anchorStreetMissions, tagForShop } from './missionLogic';
+import { MissionLog, STREET_MISSIONS, anchorStreetMissions, rerouteDelivery, tagForShop } from './missionLogic';
 import { generateNanningCity } from './layout';
 import { lootFor } from './shops';
 
@@ -101,6 +101,49 @@ describe('送餐 — the delivery job', () => {
     const pickup = city.shops.find((s) => s.id === spec.pickupShopId)!;
     const wp = log.waypointOf('m5')!;
     expect(Math.hypot(wp.x - pickup.x, wp.z - pickup.z)).toBeLessThan(0.001);
+  });
+});
+
+describe('送餐 — smashed shops do not wedge the delivery', () => {
+  const street = (broken: Set<string>) =>
+    city.shops.map((s) => ({
+      id: s.id, x: s.x, z: s.z, kind: s.def.kind, nightOnly: s.nightOnly, broken: broken.has(s.id),
+    }));
+  const spec = () => anchoredLog().deliveryOf('m5')!;
+
+  it('leaves an intact route alone', () => {
+    const s = spec();
+    expect(rerouteDelivery(s, street(new Set()))).toEqual({
+      pickupShopId: s.pickupShopId, dropoffShopId: s.dropoffShopId,
+    });
+  });
+
+  it('moves a smashed pickup to another tea shop', () => {
+    const s = spec();
+    const r = rerouteDelivery(s, street(new Set([s.pickupShopId!])))!;
+    expect(r.pickupShopId).not.toBe(s.pickupShopId);
+    expect(city.shops.find((x) => x.id === r.pickupShopId)!.def.kind).toBe('tea');
+    expect(r.dropoffShopId).toBe(s.dropoffShopId);
+  });
+
+  it('moves a smashed drop-off but never the order already in hand', () => {
+    const s = spec();
+    const r = rerouteDelivery(s, street(new Set([s.pickupShopId!, s.dropoffShopId!])), true)!;
+    expect(r.pickupShopId).toBe(s.pickupShopId);
+    expect(r.dropoffShopId).not.toBe(s.dropoffShopId);
+    expect(r.dropoffShopId).not.toBe(s.pickupShopId);
+    expect(city.shops.find((x) => x.id === r.dropoffShopId)!.def.kind).toBe('noodle');
+  });
+
+  it('falls back to any shop still standing, and gives up only on a dead street', () => {
+    const s = spec();
+    const noodlesAndTea = new Set(
+      city.shops.filter((x) => x.def.kind === 'noodle' || x.def.kind === 'tea').map((x) => x.id),
+    );
+    const r = rerouteDelivery(s, street(noodlesAndTea))!;
+    expect(r).not.toBeNull();
+    expect(r.pickupShopId).not.toBe(r.dropoffShopId);
+    expect(rerouteDelivery(s, street(new Set(city.shops.map((x) => x.id))))).toBeNull();
   });
 });
 

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { DEFAULT_CITY, type City } from './world/City';
-import { generateNanningCity, type NanningCity } from './nanning/layout';
+import { carriagewayClamp, generateNanningCity, streetFloorAt, type NanningCity } from './nanning/layout';
 import { SHOPS, STALLS } from './nanning/data';
 import { displayShopName, shopNameModeFrom } from './nanning/shopNames';
 import { NanningSession } from './session/nanningSession';
@@ -16,7 +16,7 @@ import { footprintOverlaps, type Aabb3 } from './systems/Collision';
 
 import { StreamedWorld } from './world/StreamedWorld';
 import { SceneEnv } from './render/Scene';
-import { CityAssets } from './render/Assets';
+import { CityAssets, EBIKE_SHAPE } from './render/Assets';
 import { makeHumanoid, animateHumanoid, PLAYER_STYLE, type CharacterRig } from './render/character';
 import { Player } from './entities/Player';
 import { FollowCamera, CAR_CAM, FOOT_CAM, STREET_CAM, INTERIOR_CAM, type ChaseConfine } from './systems/FollowCamera';
@@ -308,6 +308,9 @@ const trafficCount = streaming ? 0 : nanning ? 20 : touch ? 24 : 40;
 // Poly Pizza scooter must be ready before Vehicles builds the player 电瓶车.
 await preloadPolyEbike();
 const vehicles = new Vehicles(env.scene, city, world, debris, trafficCount);
+// The street's people are the crowd, so they are who the traffic stops for.
+if (session) vehicles.setBystanders(session.crowd.talkers);
+if (nanning) vehicles.setRoad(carriagewayClamp);
 // Nanning's Crowd already places Kenney Mini Characters on the carriageway.
 // Spawning the upstream capsule peds on top of that left blue/green box people
 // in every acceptance shot — keep them for `?stream=1` only.
@@ -469,6 +472,22 @@ const MAX_HEALTH = 100;
  */
 const RIDER_SCALE = 0.42;
 const SEAT_Y = 0.64;
+
+/** Where the rider sits on a vehicle, in its own frame, and at what size. */
+interface Seat {
+  /** Metres behind the vehicle's centre. */
+  back: number;
+  /** Metres to the left of the centreline. */
+  left: number;
+  /** Height of the rider's origin (their feet when standing). */
+  y: number;
+  scale: number;
+}
+// China drives on the left, so a car's driver sits left of the centreline.
+const CAR_SEAT: Seat = { back: 0.62, left: 0.3, y: SEAT_Y, scale: RIDER_SCALE };
+// A scooter has no cabin to fit inside, and its saddle is on the centreline,
+// 0.55 m behind the middle with its top 0.9 m up (measured off the model).
+const EBIKE_SEAT: Seat = { back: 0.5, left: 0, y: 0.62, scale: 0.6 };
 const HIT_SPEED = 3; // m/s a car must exceed to injure a pedestrian
 const DAMAGE_PER_SPEED = 5; // health lost per m/s of impact
 const KNOCKBACK = 1.6;
@@ -783,7 +802,7 @@ function checkCrowdRunOver(): void {
     if (t.combat === 'carried' || t.combat === 'down') continue;
     const hit = vehicles.pedestrianImpact(t.x, t.z, true, false);
     if (!hit || hit.speed <= HIT_SPEED) continue;
-    crowd.runOver(t, hit.speed, hit.nx, hit.nz);
+    crowd.runOver(t, hit.speed, hit.nx, hit.nz, hit.isPlayer);
   }
 }
 
@@ -1021,16 +1040,17 @@ function render(alpha: number, frameDt: number): void {
     // And a driver sits on one side, not on the centre line. China drives on
     // the left, so the wheel and the seat are on the car's left; on the
     // centreline the rider was half inside the cabin wall and you could not
-    // see who was driving.
+    // see who was driving. A scooter is ridden astride, on the centreline.
     const rx = -fz;
     const rz = fx;
+    const seat = vehicles.playerShapeId() === EBIKE_SHAPE.id ? EBIKE_SEAT : CAR_SEAT;
     avatar.position.set(
-      ridingPose.x - fx * 0.62 - rx * 0.3,
-      SEAT_Y,
-      ridingPose.z - fz * 0.62 - rz * 0.3,
+      ridingPose.x - fx * seat.back - rx * seat.left,
+      seat.y,
+      ridingPose.z - fz * seat.back - rz * seat.left,
     );
     avatar.rotation.y = ridingPose.heading;
-    avatar.scale.setScalar(RIDER_SCALE);
+    avatar.scale.setScalar(seat.scale);
   } else {
     avatar.position.set(ax, ay, az);
     avatar.rotation.y = ah;
@@ -1369,8 +1389,9 @@ window.__game = {
    * what is drawn away from where the game thinks it is.
    *
    * Every vehicle, the player and every street neighbour, measured from the
-   * real world-space bounding box — the same numbers a pixel in a screenshot
-   * would show. Used by `scripts/nn-ground-audit.mjs`.
+   * real world-space bounding box of what is drawn — the same numbers a pixel
+   * in a screenshot would show. `minY`/`maxY` are heights above the floor
+   * under the body. Used by `scripts/nn-ground-audit.mjs`.
    */
   audit(): {
     name: string;
@@ -1389,12 +1410,32 @@ window.__game = {
       z: number;
     }[] = [];
     const box = new THREE.Box3();
+    const part = new THREE.Box3();
     const local = new THREE.Box3();
     const inv = new THREE.Matrix4();
     const add = (name: string, obj: THREE.Object3D, x: number, z: number): void => {
       obj.updateMatrixWorld(true);
-      box.setFromObject(obj);
+      // Only what is drawn. A hidden speech bubble is a 3 m quad that tips
+      // over with a body knocked flat, and it read as a person sunk 1 m into
+      // the road. Skinned meshes are re-measured in their current pose.
+      box.makeEmpty();
+      obj.traverseVisible((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const skinned = o as THREE.SkinnedMesh;
+        if (skinned.isSkinnedMesh) {
+          skinned.computeBoundingBox();
+          part.copy(skinned.boundingBox!);
+        } else {
+          if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+          part.copy(mesh.geometry.boundingBox!);
+        }
+        box.union(part.applyMatrix4(o.matrixWorld));
+      });
       if (box.isEmpty()) return;
+      // Heights are measured from the floor under the body: the arcade is a
+      // step up, and someone standing on it is not floating.
+      const floor = nanning ? streetFloorAt(x, z) : 0;
       // The model's own centring, measured in the group's own frame: a car
       // that is simply driving is drawn a frame behind its physics, and that
       // is interpolation, not a model drawn away from its collision box.
@@ -1404,8 +1445,8 @@ window.__game = {
       const cz = (local.min.z + local.max.z) / 2;
       out.push({
         name,
-        minY: +box.min.y.toFixed(3),
-        maxY: +box.max.y.toFixed(3),
+        minY: +(box.min.y - floor).toFixed(3),
+        maxY: +(box.max.y - floor).toFixed(3),
         offCentre: +Math.hypot(cx, cz).toFixed(3),
         x: +x.toFixed(2),
         z: +z.toFixed(2),

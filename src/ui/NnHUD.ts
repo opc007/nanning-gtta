@@ -11,7 +11,7 @@ import { AREAS, type AreaDef } from '../nanning/data';
 import type { ShopState, Wallet } from '../nanning/shops';
 import type { AreaZone } from '../nanning/layout';
 import type { Missions } from '../nanning/missions';
-import { NnMinimap, type RadarState } from './NnMinimap';
+import { NnMinimap, RADAR_SIZE, type RadarState } from './NnMinimap';
 
 const GOLD = '#ffd24a';
 const RED = '#ff5a4a';
@@ -80,10 +80,15 @@ export class NnHUD {
       'text-shadow:0 2px 6px rgba(0,0,0,.85);';
     container.appendChild(root);
 
-    // ── Top-left: 钱包 + 饱食度 ─────────────────────────────────────────
+    // On a desktop the radar takes the bottom-left corner, GTA-style, and the
+    // wallet column sits beside it. Bottom-centre is where the player stands
+    // and where the E/F prompt appears, and the dish covered both.
+    const leftCol = touch ? 20 : 20 + RADAR_SIZE + 14;
+
+    // ── Bottom-left: 钱包 + 饱食度 ──────────────────────────────────────
     const walletBox = document.createElement('div');
     this.walletBox = walletBox;
-    walletBox.style.cssText = `position:absolute;left:20px;bottom:20px;padding:11px 15px;min-width:186px;${PANEL}`;
+    walletBox.style.cssText = `position:absolute;left:${leftCol}px;bottom:20px;padding:11px 15px;min-width:186px;${PANEL}`;
     this.walletEl = document.createElement('div');
     this.walletEl.style.cssText = `font-size:25px;font-weight:800;color:${GOLD};letter-spacing:.5px;line-height:1.1;`;
     const fillLabel = document.createElement('div');
@@ -202,7 +207,7 @@ export class NnHUD {
     // ── Waypoint arrow + distance, bottom-left above the wallet ─────────
     this.wpEl = document.createElement('div');
     this.wpEl.style.cssText =
-      `position:absolute;left:20px;bottom:96px;display:flex;align-items:center;gap:8px;` +
+      `position:absolute;left:${leftCol}px;bottom:96px;display:flex;align-items:center;gap:8px;` +
       `font-size:12px;${PANEL}padding:7px 12px;display:none;`;
     this.wpArrow = document.createElement('div');
     // The glyph was missing: the arrow was an empty div that got rotated and
@@ -213,18 +218,25 @@ export class NnHUD {
     this.wpEl.append(this.wpArrow, this.wpText);
     root.appendChild(this.wpEl);
 
-    // Radar, bottom centre.
+    // Radar: bottom-left on a desktop, bottom-centre on touch (the joystick
+    // and the buttons own the two bottom corners there).
     // The gta7 HUD's square map is a city map: on one 300 m street it is a
     // single grey line. This one is the street itself - shops, people, the
     // neighbours who owe you money, the cars, the cops, and where the job is.
-    this.radar = new NnMinimap(touch ? 128 : undefined);
-    if (touch) this.radar.canvas.style.bottom = '12px';
+    this.radar = new NnMinimap(touch ? 128 : RADAR_SIZE);
+    if (touch) {
+      this.radar.canvas.style.bottom = '12px';
+    } else {
+      this.radar.canvas.style.left = '20px';
+      this.radar.canvas.style.bottom = '20px';
+      this.radar.canvas.style.transform = 'none';
+    }
     root.appendChild(this.radar.canvas);
 
     // ── The gig in hand, above the wallet ───────────────────────────────
     this.gigEl = document.createElement('div');
     this.gigEl.style.cssText =
-      `position:absolute;left:20px;bottom:166px;font-size:12px;letter-spacing:.5px;` +
+      `position:absolute;left:${leftCol}px;bottom:166px;font-size:12px;letter-spacing:.5px;` +
       `${PANEL}padding:7px 12px;display:none;color:#7fe3d4;`;
     root.appendChild(this.gigEl);
   }

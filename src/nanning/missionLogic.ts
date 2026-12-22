@@ -339,6 +339,50 @@ export function tagForShop(kind: string): ObjectiveKind {
   return 'snack';
 }
 
+/** A storefront as the delivery re-routing sees it. */
+export interface RouteShop {
+  id: string;
+  x: number;
+  z: number;
+  kind: string;
+  broken: boolean;
+  nightOnly?: boolean;
+}
+
+/**
+ * Keep a delivery job doable after shops get smashed.
+ *
+ * An intact pickup and drop-off are kept as they are. A smashed one is swapped
+ * for an intact shop of the same kind — the drop-off as far from the pickup as
+ * the street allows, so it is still a walk — and failing that, any intact
+ * daytime shop. `pickedUp` pins the pickup: the order is already in hand.
+ * Returns null only when the street has fewer than two shops left standing.
+ */
+export function rerouteDelivery(
+  spec: DeliverySpec,
+  shops: readonly RouteShop[],
+  pickedUp = false,
+): { pickupShopId: string; dropoffShopId: string } | null {
+  const open = shops.filter((s) => !s.broken && !s.nightOnly);
+  const byId = (id?: string) => shops.find((s) => s.id === id);
+  let pickup = byId(spec.pickupShopId);
+  if (!pickedUp && (!pickup || pickup.broken)) {
+    pickup = open.find((s) => s.kind === spec.pickupKind) ?? open[0];
+  }
+  if (!pickup) return null;
+  const from = pickup;
+  let drop = byId(spec.dropoffShopId);
+  if (!drop || drop.broken || drop.id === from.id) {
+    const far = (list: RouteShop[]) =>
+      list
+        .filter((s) => s.id !== from.id)
+        .sort((a, b) => Math.hypot(b.x - from.x, b.z - from.z) - Math.hypot(a.x - from.x, a.z - from.z))[0];
+    drop = far(open.filter((s) => s.kind === spec.dropoffKind)) ?? far(open);
+  }
+  if (!drop) return null;
+  return { pickupShopId: from.id, dropoffShopId: drop.id };
+}
+
 /**
  * Point each mission's waypoint at a real storefront of the kind it asks for.
  */
