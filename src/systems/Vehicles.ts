@@ -117,6 +117,9 @@ function bodyLocal(c: Car, x: number, z: number): { along: number; side: number;
  * clear with their centres 2.4 m apart — which is the length of one car. A
  * green one drove straight into a brown one. Boxes, each in its own frame,
  * do not have that problem.
+ *
+ * The normal points from b to a, as `circleOverlap`'s does: `collide` pushes
+ * a along it and reads a negative relative speed along it as closing.
  */
 function obbOverlap(a: Car, b: Car): { nx: number; nz: number; depth: number } | null {
   const dx = b.x - a.x;
@@ -145,16 +148,17 @@ function obbOverlap(a: Car, b: Car): { nx: number; nz: number; depth: number } |
     if (overlap <= 0) return null; // a separating axis: they are clear
     if (overlap < minDepth) {
       minDepth = overlap;
-      const s = dist < 0 ? -1 : 1;
+      const s = dist < 0 ? 1 : -1;
       nx = ux * s;
       nz = uz * s;
     }
   }
   return { nx, nz, depth: minDepth };
 }
-const PED_MARGIN = 0.35; // a person's radius: closer than this to a car's flank is a hit
-// Bumpers reach further than a person's radius: resolveActor parks the on-foot
-// player exactly a radius off the body, so an equal reach could never land.
+// Both reach further than a person's radius (0.35): resolveActor parks the
+// on-foot player exactly a radius off the body, so an equal reach could never
+// land. The flank stays under 0.48 so the crowd's strip is never touched.
+const PED_MARGIN = 0.45;
 const PED_REACH_END = 0.6;
 
 const POLICE_COLOR = 0x12131c;
@@ -168,6 +172,7 @@ const POLICE_LEASH = 150; // a cop that falls beyond this is re-summoned near th
 const POLICE_SIGHT = 70; // how far a cop can see the player (for the wanted cooldown)
 const POLICE_ARREST_GAP = 4; // an on-foot arrest: stop this far short (inside main's bust radius)
 const POLICE_ARREST_DECEL = 9; // braking authority used to pull up for an arrest
+const POLICE_ARREST_QUARRY_SPEED = 5; // m/s: anything slower is arrested, not rammed (main's BUST_SPEED)
 // Steering-behavior weights (Reynolds): blended into a desired direction.
 const POLICE_LEAD = 1.2; // s of interception lead, capped
 const POLICE_PURSUE_W = 1.0;
@@ -486,7 +491,7 @@ export class Vehicles {
       if (Math.abs(b.along) >= b.halfLen + PED_REACH_END || Math.abs(b.side) >= b.halfWid + PED_MARGIN) continue;
       const dist = Math.hypot(c.x - px, c.z - pz);
       // A car driving away from you does not run you over.
-      if (c.vx * (px - c.x) + c.vz * (pz - c.z) <= 0) continue;
+      if (c.vx * (px - c.x) + c.vz * (pz - c.z) < 0) continue;
       const speed = Math.hypot(c.vx, c.vz);
       if (!best || speed > best.speed) {
         const d = dist || 1e-3;
@@ -579,7 +584,10 @@ export class Vehicles {
     // On foot you are arrested, not rammed: pull up short of you. Arriving at
     // full chase speed it hit whatever stood next to you — the scooter you had
     // just got off was flung into you at 20 m/s, and a one-star theft was WASTED.
-    if (this.curPedestrian) {
+    // A crawling vehicle gets the same: rammed at 33 m/s, a 60 kg e-bike went
+    // through whoever stood in front of it. Pulled up within BUST_RADIUS, the
+    // slow quarry is busted instead.
+    if (this.curPedestrian || Math.hypot(tvx, tvz) < POLICE_ARREST_QUARRY_SPEED) {
       chaseSpeed = Math.min(chaseSpeed, safeApproachSpeed(gap - POLICE_ARREST_GAP, POLICE_ARREST_DECEL));
     }
 

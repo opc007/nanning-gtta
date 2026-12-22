@@ -81,7 +81,7 @@ export const CARRIAGEWAY_X = STREET_HALF - COLUMN_SIZE / 2 - CAR_RADIUS - 0.04;
  */
 export const LANE_X = CARRIAGEWAY_X;
 /** How far either side of itself a street car looks for someone to stop for. */
-export const STREET_WATCH = 1.3;
+export const STREET_WATCH = 1.38;
 /**
  * People keep within this |x| of the centre line. A lane car's body reaches
  * to LANE_X − 0.92 and it stops for anyone within STREET_WATCH of it, so this

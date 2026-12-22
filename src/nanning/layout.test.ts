@@ -239,7 +239,7 @@ describe('中山路 layout', () => {
     // A car body is 1.84 m wide. Someone in the crowd's strip is clear of it
     // and is not stopped for; anyone the body could touch is.
     const body = 0.92;
-    const person = 0.35;
+    const person = 0.45; // Vehicles' PED_MARGIN: how far a flank reaches
     for (const lane of city.lanes.filter((l) => l.axis === 'z')) {
       expect(Math.abs(lane.fixed) - body - person).toBeGreaterThan(CROWD_KERB_X);
       expect(lane.watch).toBeGreaterThan(body + person);
