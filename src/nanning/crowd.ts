@@ -16,7 +16,7 @@ import { CHATTER, COP_SHOUT, CHATTER_REACT } from './data';
 import { stepCrowd, type CrowdMover } from './crowdStep';
 import { NpcPool, preloadCrowd } from '../characters/npcPool';
 import type { TargetCandidate } from '../systems/Targets';
-import { STREET_HALF, STREET_Z1, streetFloorAt } from './layout';
+import { CROWD_KERB_X, STREET_HALF, STREET_Z1, streetFloorAt } from './layout';
 
 export interface Talker {
   x: number;
@@ -76,14 +76,6 @@ const CROWD_FIGHT_GIVE_UP = 9; // no brawl lasts forever
 const GRAVITY = 18;
 /** Body radius against walls, columns and railings. */
 const CROWD_RADIUS = 0.3;
-/**
- * Someone standing about keeps inside this |x|, clear of the traffic lanes.
- * The arcade columns hold a car's collision circle to |x| ≈ 2.6, and a car
- * watches 1.1 m either side of itself — so anyone standing outside 1.5 is in
- * its path. The debtors used to be dropped at up to 2.2, where every passing
- * car stopped for good.
- */
-const CROWD_KERB_X = 1.2;
 /** How fast an idle person steps back out of the lane. */
 const CROWD_KERB_SPEED = 1.2;
 /** Seconds a paid debtor walks off for before settling back down. */
@@ -855,7 +847,9 @@ export class Crowd {
    */
   private keepOffRoad(dt: number): void {
     for (const t of this.talkers) {
-      if (t.combat !== 'none' || t.panic > 0 || t.group.userData.leaving) continue;
+      // Frightened people get off the road too: a person knocked into the lane
+      // got up in a panic and stood there to be knocked down again.
+      if (t.combat !== 'none' || t.group.userData.leaving) continue;
       if (Math.abs(t.z) > STREET_Z1 || Math.abs(t.x) <= CROWD_KERB_X) continue;
       if (Math.abs(t.x) > STREET_HALF) continue; // under the arcade is fine
       const step = Math.min(Math.abs(t.x) - CROWD_KERB_X, CROWD_KERB_SPEED * dt);

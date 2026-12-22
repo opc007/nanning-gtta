@@ -17,6 +17,7 @@ import type { City, Building, Lane, Streetlight, Prop, ParkingSpot } from '../wo
 import { SpatialGrid } from '../systems/SpatialGrid';
 import type { Aabb, Aabb3 } from '../systems/Collision';
 import { SHOPS, STALLS, type ShopDef, type StreetSection } from './data';
+import { CAR_RADIUS } from '../vehicles/VehicleModel';
 
 export const STREET_Z0 = -150;
 export const STREET_Z1 = 150;
@@ -64,14 +65,29 @@ export const MAP_HALF = 190;
  */
 export const NIGHT_Z0 = -46;
 export const NIGHT_Z1 = 46;
+/** Arcade columns are square, this wide, standing on the kerb line. */
+export const COLUMN_SIZE = 0.32;
+/**
+ * How far from the centre line a car's middle can go without touching a
+ * column. A car collides as a 1.9 m circle; at the old 3.2 m lane it was
+ * pressed against every column it passed, and each touch cost it 40% of its
+ * speed, so the whole street crawled at a third of a metre a second.
+ */
+export const CARRIAGEWAY_X = STREET_HALF - COLUMN_SIZE / 2 - CAR_RADIUS - 0.04;
 /**
  * Where the traffic runs. The lanes sit at the kerb and the middle of the
  * street is left clear to walk down, which is how a 骑楼 street actually
  * works: the cars keep to the sides and the people have the middle.
  */
-export const LANE_X = 3.2;
-/** The walking lane down the middle of the carriageway. */
-export const WALK_X = 1.7;
+export const LANE_X = CARRIAGEWAY_X;
+/** How far either side of itself a street car looks for someone to stop for. */
+export const STREET_WATCH = 1.3;
+/**
+ * People keep within this |x| of the centre line. A lane car's body reaches
+ * to LANE_X − 0.92 and it stops for anyone within STREET_WATCH of it, so this
+ * is the strip it passes without touching or stopping.
+ */
+export const CROWD_KERB_X = 1.0;
 
 /**
  * The floor height at a point on 中山路: the 骑楼 arcade and the shop
@@ -92,7 +108,7 @@ export function streetFloorAt(x: number, z: number): number {
  */
 export function carriagewayClamp(x: number, z: number, r: number): { x: number; z: number } {
   if (Math.abs(z) > STREET_Z1) return { x, z };
-  const lim = Math.max(0, STREET_HALF - r);
+  const lim = Math.max(0, CARRIAGEWAY_X + CAR_RADIUS - r);
   return { x: Math.max(-lim, Math.min(lim, x)), z };
 }
 
@@ -174,6 +190,8 @@ export function parkedScooters(shops: readonly { x: number; z: number; nx: numbe
   const out: ParkedScooter[] = [];
   const add = (side: -1 | 1, z: number): void => {
     const at = bay(side, z);
+    // The night-market stalls take this stretch of the arcade after dark.
+    if (at + SCOOTER_LENGTH / 2 > NIGHT_Z0 && at - SCOOTER_LENGTH / 2 < NIGHT_Z1) return;
     // Two asks can land in the same bay; one scooter per bay.
     if (out.some((s) => Math.sign(s.x) === side && Math.abs(s.z - at) < 0.01)) return;
     out.push({ x: side * PARK_X, z: at, heading, y: ARCADE_RAISE });
@@ -506,7 +524,7 @@ export function generateNanningCity(seed = 1945): NanningCity {
   // Columns on the carriageway edge of the arcade, exactly where the
   // colonnade draws them.
   for (const side of [-1, 1] as const) {
-    for (const z of colonnadeZs(side)) addSolid(rect(side * STREET_HALF, z, 0.32, 0.32), 3.15);
+    for (const z of colonnadeZs(side)) addSolid(rect(side * STREET_HALF, z, COLUMN_SIZE, COLUMN_SIZE), 3.15);
   }
 
   // Scooters parked under the arcade are things you walk round, not through.
@@ -588,14 +606,17 @@ export function generateNanningCity(seed = 1945): NanningCity {
   // arcade on both sides, not a boulevard. They watch a narrow corridor for
   // people: on this street a car should brake for someone stepping into the
   // road, not for everyone standing in front of a shop.
+  // A car watches as wide as its body can touch someone (0.92 m half-width
+  // plus a person) and no wider, so the people walking the middle of the
+  // street do not stop it.
   const lanes: Lane[] = [
     {
       axis: 'z', fixed: -LANE_X, dir: 1,
-      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: 1.1, cruise: 5.4, weight: 4,
+      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: STREET_WATCH, cruise: 5.4, weight: 4,
     },
     {
       axis: 'z', fixed: LANE_X, dir: -1,
-      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: 1.1, cruise: 5.4, weight: 4,
+      span: [STREET_Z0 + 8, STREET_Z1 - 8], watch: STREET_WATCH, cruise: 5.4, weight: 4,
     },
     { axis: 'x', fixed: MINZU_Z - 3.2, dir: 1 },
     { axis: 'x', fixed: MINZU_Z + 3.2, dir: -1 },

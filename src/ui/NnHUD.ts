@@ -115,6 +115,14 @@ export class NnHUD {
     this.stamWrap.append(stamLabel, stamTrack);
     walletBox.append(this.walletEl, fillLabel, this.fillTrack, this.stamWrap);
     root.appendChild(walletBox);
+    if (touch) {
+      // A phone has no room for labels: the bars read by colour.
+      fillLabel.style.display = 'none';
+      stamLabel.style.display = 'none';
+      walletBox.style.padding = '8px 12px';
+      walletBox.style.minWidth = '124px';
+      this.walletEl.style.fontSize = '20px';
+    }
 
     // ── Bottom-right: 战绩 ──────────────────────────────────────────────
     this.statEl = document.createElement('div');
@@ -203,6 +211,14 @@ export class NnHUD {
     this.missionReward.style.cssText = `font-size:11px;margin-top:9px;opacity:.8;color:${GOLD};`;
     this.missionBox.append(this.missionTitle, this.missionGiver, this.missionObjs, this.missionReward);
     root.appendChild(this.missionBox);
+    if (touch) {
+      // Title and objective only; the clock sits just above it on a phone.
+      this.missionGiver.style.display = 'none';
+      this.missionReward.style.display = 'none';
+      this.missionBox.style.top = '140px';
+      this.missionBox.style.width = '208px';
+      this.missionBox.style.padding = '8px 11px';
+    }
 
     // ── Waypoint arrow + distance, bottom-left above the wallet ─────────
     this.wpEl = document.createElement('div');
@@ -218,18 +234,15 @@ export class NnHUD {
     this.wpEl.append(this.wpArrow, this.wpText);
     root.appendChild(this.wpEl);
 
-    // Radar: bottom-left on a desktop, bottom-centre on touch (the joystick
-    // and the buttons own the two bottom corners there).
+    // Radar: bottom-left on a desktop; on touch `layoutTouch` places it.
     // The gta7 HUD's square map is a city map: on one 300 m street it is a
     // single grey line. This one is the street itself - shops, people, the
     // neighbours who owe you money, the cars, the cops, and where the job is.
     this.radar = new NnMinimap(touch ? 128 : RADAR_SIZE);
-    if (touch) {
-      this.radar.canvas.style.bottom = '12px';
-    } else {
+    this.radar.canvas.style.transform = 'none';
+    if (!touch) {
       this.radar.canvas.style.left = '20px';
       this.radar.canvas.style.bottom = '20px';
-      this.radar.canvas.style.transform = 'none';
     }
     root.appendChild(this.radar.canvas);
 
@@ -239,6 +252,52 @@ export class NnHUD {
       `position:absolute;left:${leftCol}px;bottom:166px;font-size:12px;letter-spacing:.5px;` +
       `${PANEL}padding:7px 12px;display:none;color:#7fe3d4;`;
     root.appendChild(this.gigEl);
+
+    if (touch) {
+      this.layoutTouch();
+      window.addEventListener('resize', () => this.layoutTouch());
+    }
+  }
+
+  /**
+   * Phone layout. The joystick owns the bottom-left corner (to 166 px) and the
+   * button pad the bottom-right (2×5 upright, 5×2 on its side, see
+   * TouchControls); the speedo and the fullscreen button share the top-right.
+   * Everything else has to fit around those, and the space is different in
+   * each orientation.
+   */
+  private layoutTouch(): void {
+    const place = (el: HTMLElement, pos: { left?: number | string; right?: number; top?: number; bottom?: number | string }): void => {
+      const px = (v: number | string | undefined): string => (v === undefined ? '' : typeof v === 'number' ? `${v}px` : v);
+      el.style.left = px(pos.left);
+      el.style.right = px(pos.right);
+      el.style.top = px(pos.top);
+      el.style.bottom = px(pos.bottom);
+    };
+    const radar = this.radar.canvas;
+    if (window.innerWidth > window.innerHeight) {
+      // Wallet between the joystick and the pad; radar and tallies top-right.
+      place(this.walletBox, { left: 180, bottom: 20 });
+      place(this.wpEl, { left: 180, bottom: 96 });
+      place(this.gigEl, { left: 180, bottom: 134 });
+      radar.style.width = radar.style.height = '96px';
+      place(radar, { right: 14, top: 96 });
+      place(this.statEl, { right: 120, top: 96 });
+      place(this.promptEl, { left: '50%', bottom: 162 });
+      place(this.toastWrap, { left: '50%', bottom: 206 });
+      this.areaCard.style.top = '22%';
+    } else {
+      // Upright: one column up the left, above the joystick.
+      place(this.walletBox, { left: 20, bottom: 182 });
+      place(this.wpEl, { left: 20, bottom: 258 });
+      place(this.gigEl, { left: 20, bottom: 296 });
+      radar.style.width = radar.style.height = '110px';
+      place(radar, { left: 20, bottom: 336 });
+      place(this.statEl, { right: 14, top: 96 });
+      place(this.promptEl, { left: '50%', bottom: '48%' });
+      place(this.toastWrap, { left: '50%', bottom: '56%' });
+      this.areaCard.style.top = '30%';
+    }
   }
 
   /** How many gigs have been delivered. Shown with the other tallies. */

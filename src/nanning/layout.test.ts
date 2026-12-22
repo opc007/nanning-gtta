@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CAR_RADIUS } from '../vehicles/VehicleModel';
 import {
   ALLEY_DEPTH,
   ALLEY_WIDTH,
@@ -8,6 +9,9 @@ import {
   STREET_HALF,
   STREET_Z0,
   STREET_Z1,
+  CARRIAGEWAY_X,
+  COLUMN_SIZE,
+  CROWD_KERB_X,
   SCOOTER_LENGTH,
   SCOOTER_WIDTH,
   carriagewayClamp,
@@ -73,8 +77,10 @@ describe('the arcade columns', () => {
 describe('the carriageway', () => {
   it('keeps a car out of the arcade inside the street, and leaves the cross streets alone', () => {
     const r = 1.9;
-    expect(carriagewayClamp(5.12, -146.36, r).x).toBeCloseTo(STREET_HALF - r, 5);
-    expect(carriagewayClamp(-6, 40, r).x).toBeCloseTo(-(STREET_HALF - r), 5);
+    expect(carriagewayClamp(5.12, -146.36, r).x).toBeCloseTo(CARRIAGEWAY_X, 5);
+    expect(carriagewayClamp(-6, 40, r).x).toBeCloseTo(-CARRIAGEWAY_X, 5);
+    // Held there, a car clears every column.
+    expect(CARRIAGEWAY_X + r).toBeLessThan(STREET_HALF - COLUMN_SIZE / 2);
     expect(carriagewayClamp(1, 40, r)).toEqual({ x: 1, z: 40 });
     expect(carriagewayClamp(30, -170, r)).toEqual({ x: 30, z: -170 });
   });
@@ -98,6 +104,11 @@ describe('the parked scooters', () => {
       const gap = STREET_HALF + ARCADE_DEPTH - (Math.abs(s.x) + SCOOTER_WIDTH / 2);
       expect(gap).toBeGreaterThan(1.2);
       expect(s.y).toBe(ARCADE_RAISE);
+      // Not where the night-market stalls stand.
+      for (const st of city.stalls) {
+        const clash = Math.sign(st.x) === side && Math.abs(st.z - s.z) < SCOOTER_LENGTH / 2 + 1.6;
+        expect(clash).toBe(false);
+      }
     }
   });
 
@@ -203,9 +214,10 @@ describe('中山路 layout', () => {
     expect(street.length).toBe(2);
     for (const lane of street) {
       // At the kerb: the traffic keeps to the sides and the middle of the
-      // street is left to walk down.
-      expect(Math.abs(lane.fixed)).toBeGreaterThan(2.6);
-      expect(Math.abs(lane.fixed)).toBeLessThan(3.6);
+      // street is left to walk down...
+      expect(Math.abs(lane.fixed)).toBeGreaterThan(2.2);
+      // ...but not so far over that a car scrapes the columns all the way.
+      expect(Math.abs(lane.fixed) + CAR_RADIUS).toBeLessThan(STREET_HALF - COLUMN_SIZE / 2);
       // It is an old street, not a boulevard: the cars creep.
       expect(lane.cruise ?? 99).toBeLessThan(8);
       // And they wrap inside the street rather than driving off the end.
@@ -224,8 +236,14 @@ describe('中山路 layout', () => {
     for (const s of city.stalls) {
       expect(Math.abs(s.x)).toBeGreaterThan(4);
     }
+    // A car body is 1.84 m wide. Someone in the crowd's strip is clear of it
+    // and is not stopped for; anyone the body could touch is.
+    const body = 0.92;
+    const person = 0.35;
     for (const lane of city.lanes.filter((l) => l.axis === 'z')) {
-      expect(Math.abs(lane.fixed)).toBeGreaterThan(2.6);
+      expect(Math.abs(lane.fixed) - body - person).toBeGreaterThan(CROWD_KERB_X);
+      expect(lane.watch).toBeGreaterThan(body + person);
+      expect(Math.abs(lane.fixed) - (lane.watch ?? 0)).toBeGreaterThanOrEqual(CROWD_KERB_X);
     }
   });
 

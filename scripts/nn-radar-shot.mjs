@@ -15,7 +15,7 @@ import { mkdirSync, existsSync } from 'node:fs';
 const EXE = chromiumExecutable();
 
 const URL = process.env.URL ?? 'http://127.0.0.1:5244/?t=0.45';
-const OUT = process.env.OUT ?? '/workspace/nn-handover/docs/pr-screenshots/task12';
+const OUT = process.env.OUT ?? 'pr-screenshots/task12';
 mkdirSync(OUT, { recursive: true });
 
 const b = await chromium.launch({

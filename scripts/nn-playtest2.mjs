@@ -9,7 +9,7 @@ import { mkdirSync } from 'node:fs';
 import { chromiumExecutable } from './chromium.mjs';
 
 const BASE = process.env.URL ?? 'http://127.0.0.1:5244/';
-const OUT = process.env.OUT ?? '/workspace/nn-handover/docs/pr-screenshots/task15';
+const OUT = process.env.OUT ?? 'pr-screenshots/task15';
 mkdirSync(OUT, { recursive: true });
 
 const b = await chromium.launch({

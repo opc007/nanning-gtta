@@ -13,7 +13,7 @@ import { mkdirSync } from 'node:fs';
 
 const EXE = chromiumExecutable();
 const URL = process.env.URL ?? 'http://127.0.0.1:5244/?t=0.45';
-const OUT = process.env.OUT ?? '/workspace/nn-handover/docs/pr-screenshots';
+const OUT = process.env.OUT ?? 'pr-screenshots';
 mkdirSync(`${OUT}/task7`, { recursive: true });
 mkdirSync(`${OUT}/task8`, { recursive: true });
 

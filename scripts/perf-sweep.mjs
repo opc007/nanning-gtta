@@ -8,8 +8,9 @@
  * not take the rest of the sweep with it.
  */
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 const MODE = process.argv[2] ?? 'baseline';
-const b = await chromium.launch({ executablePath:'/workspace/.home/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome',
+const b = await chromium.launch({ executablePath:chromiumExecutable(),
   args:['--use-angle=swiftshader','--enable-unsafe-swiftshader','--use-gl=angle','--no-sandbox']});
 const p = await b.newPage({ viewport:{width:640,height:400} });
 p.setDefaultTimeout(250000);

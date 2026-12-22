@@ -128,7 +128,8 @@ export class NanningSession {
     );
     this.crowd.setResolver((x, z, r) => {
       const p = city.grid.resolve(x, z, r);
-      return this.resolveBarriers(p.x, p.z, r);
+      const q = this.resolveStalls(p.x, p.z, r);
+      return this.resolveBarriers(q.x, q.z, r);
     });
     this.radarGeometry = this.buildRadarGeometry(city);
 
@@ -295,10 +296,6 @@ export class NanningSession {
   }
 
   /**
-   * Push the player out of night-market stalls. Stalls are not in the static
-   * grid because they are absent before 18:00.
-   */
-  /**
    * Push a walker out of the intact end-of-street railings. Broken bays drop
    * out of the test, so once you have knocked a hole through on foot you can
    * walk out of the gap you made.
@@ -338,6 +335,10 @@ export class NanningSession {
     return broke;
   }
 
+  /**
+   * Push a walker out of the night-market stalls. Stalls are not in the
+   * static grid because they are absent before 18:00.
+   */
   resolveStalls(x: number, z: number, radius: number): { x: number; z: number } {
     if (!this.nightOpen) return { x, z };
     let cx = x;

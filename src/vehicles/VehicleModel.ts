@@ -142,6 +142,9 @@ export const toKmh = (speed: number): number => Math.abs(speed) * 3.6;
 export const toMph = (speed: number): number => Math.abs(speed) * 2.236936;
 
 /** Full body integrity of an undamaged car. */
+/** Every car collides with the world as a ground circle of this radius. */
+export const CAR_RADIUS = 1.9;
+
 export const CAR_MAX_HEALTH = 100;
 
 // Cars are tough. Bumps and scrapes shrug off entirely, and even a flat-out

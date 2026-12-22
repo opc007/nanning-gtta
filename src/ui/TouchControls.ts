@@ -13,6 +13,7 @@ import {
   ArrowUp,
   ArrowDown,
   Package,
+  MessageCircle,
 } from 'lucide';
 
 /** Build a lucide SVG sized for a control, transparent to pointer events. */
@@ -108,15 +109,24 @@ export class TouchControls {
     window.addEventListener('pointerup', release);
     window.addEventListener('pointercancel', release);
 
-    // A 2x2 grid keeps every button on screen even on a short landscape phone
-    // (a tall column pushed the top button off the top edge).
+    // Ten buttons: two columns upright, but on its side a phone is too short
+    // for five rows (the top row went off the screen and over the speedo), so
+    // there the pad lies down as five columns of two.
     const pad = div(
       root,
       'tc-buttons',
       'position:absolute;right:calc(20px + env(safe-area-inset-right));' +
-        'bottom:calc(20px + env(safe-area-inset-bottom));display:grid;grid-template-columns:repeat(2,66px);' +
-        'grid-auto-rows:66px;gap:12px;pointer-events:none;',
+        'bottom:calc(20px + env(safe-area-inset-bottom));display:grid;pointer-events:none;',
     );
+    const shapePad = (): void => {
+      const flat = window.innerWidth > window.innerHeight;
+      pad.style.setProperty('--tc-btn', flat ? '58px' : '66px');
+      pad.style.gridTemplateColumns = `repeat(${flat ? 5 : 2},var(--tc-btn))`;
+      pad.style.gridAutoRows = 'var(--tc-btn)';
+      pad.style.gap = flat ? '10px' : '12px';
+    };
+    shapePad();
+    window.addEventListener('resize', shapePad);
     this.holdButton(pad, 'tc-enter', Car, 'enter / exit', () => (this.enterEdge = true));
     this.holdButton(
       pad,
@@ -150,7 +160,7 @@ export class TouchControls {
     );
     this.holdButton(pad, 'tc-crouch', ArrowDown, 'crouch', () => (this.crouchEdge = true));
     this.holdButton(pad, 'tc-grab', Package, 'pick up', () => (this.grabEdge = true));
-    this.holdButton(pad, 'tc-interact', Radio, 'interact', () => (this.interactEdge = true));
+    this.holdButton(pad, 'tc-interact', MessageCircle, 'interact', () => (this.interactEdge = true));
 
     // Right-half drag orbits the camera. Buttons sit above this layer.
     const look = div(
@@ -241,7 +251,7 @@ export class TouchControls {
     const b = div(
       parent,
       id,
-      'width:66px;height:66px;border-radius:50%;pointer-events:auto;touch-action:none;' +
+      'width:var(--tc-btn,66px);height:var(--tc-btn,66px);border-radius:50%;pointer-events:auto;touch-action:none;' +
         'display:flex;align-items:center;justify-content:center;' +
         'background:rgba(20,26,40,.55);border:2px solid rgba(255,255,255,.22);color:#e8ecf5;',
     );

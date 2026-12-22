@@ -53,9 +53,9 @@ export class HUD {
 
     const speedBox = document.createElement('div');
     // On touch the action buttons own the bottom-right corner, so the readout
-    // moves to the top-right (the decorative title is hidden there instead).
+    // moves to the top-right, left of the fullscreen button.
     speedBox.style.cssText = touch
-      ? 'position:absolute;right:18px;top:12px;text-align:right;line-height:1;'
+      ? 'position:absolute;right:82px;top:12px;text-align:right;line-height:1;'
       : 'position:absolute;right:20px;bottom:20px;text-align:right;line-height:1;';
     this.speedEl = document.createElement('div');
     this.speedEl.style.cssText = `font-size:${touch ? 30 : 46}px;font-weight:700;letter-spacing:-1px;`;
@@ -122,8 +122,8 @@ export class HUD {
 
     // Current car make/model, above the speedometer (driving only).
     this.carEl = document.createElement('div');
-    this.carEl.style.cssText = speedBox.style.cssText.includes('top:12px')
-      ? 'position:absolute;right:18px;top:84px;font-size:12px;opacity:.7;text-align:right;'
+    this.carEl.style.cssText = touch
+      ? 'position:absolute;right:82px;top:74px;font-size:12px;opacity:.7;text-align:right;'
       : 'position:absolute;right:20px;bottom:92px;font-size:13px;opacity:.7;text-align:right;';
     root.appendChild(this.carEl);
 

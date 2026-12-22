@@ -433,9 +433,10 @@ if (!HUD_ON) {
 }
 
 let mode: Mode = nanning ? 'foot' : 'driving';
-// Where a person stands on a street with traffic in it: the walking lane
-// down the middle of the carriageway, clear of the lanes the cars use.
-const KERB_X = 1.7;
+// Where a person stands on a street with traffic in it: the middle of the
+// carriageway. The cars keep to the kerbs and stop for anyone in their lane,
+// so a spawn at 1.7 m held up the traffic behind you until you moved.
+const KERB_X = 0;
 
 // The first car is spawned as the player's. On the food street you start on
 // foot beside it, so it has to be enterable (nearest() ignores playerIndex).
@@ -536,6 +537,12 @@ const clampToCity = (p: { x: number; z: number }): void => {
   p.z = Math.max(-b, Math.min(b, p.z));
 };
 
+/** Teleport onto the floor that is actually there: the arcade is a step up. */
+function placePlayer(x: number, z: number, heading?: number): void {
+  player.teleport(x, z, heading);
+  if (nanning) player.sim.y = player.sim.groundY = streetFloorAt(x, z);
+}
+
 function toggleVehicle(): void {
   if (mode === 'driving') {
     const pose = vehicles.playerPose()!;
@@ -544,8 +551,8 @@ function toggleVehicle(): void {
     const z = pose.z - Math.cos(pose.heading) * 2.4;
     vehicles.exit();
     mode = 'foot';
-    player.teleport(x, z, pose.heading);
-    follow.snapBehind(pose.heading, x, z, 0, STREET_CAM);
+    placePlayer(x, z, pose.heading);
+    follow.snapBehind(pose.heading, x, z, player.y, STREET_CAM);
     sfx.exitCar();
   } else {
     const i = vehicles.nearest(player.x, player.z, ENTER_DISTANCE);
@@ -1378,7 +1385,7 @@ window.__game = {
   peds,
   city,
   teleport(x: number, z: number, heading?: number) {
-    player.teleport(x, z, heading);
+    placePlayer(x, z, heading);
     follow.snapBehind(player.heading, player.x, player.z, player.y, insideShop ? INTERIOR_CAM : STREET_CAM);
   },
   interiorProps() {

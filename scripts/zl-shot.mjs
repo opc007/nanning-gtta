@@ -4,8 +4,9 @@
  * and look down it. `?t=` picks daylight or dusk.
  */
 import { chromium } from 'playwright';
+import { chromiumExecutable } from './chromium.mjs';
 const URL = process.env.URL;
-const b = await chromium.launch({ executablePath: '/workspace/.home/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome',
+const b = await chromium.launch({ executablePath: chromiumExecutable(),
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--use-gl=angle', '--no-sandbox'] });
 const p = await b.newPage({ viewport: { width: 1100, height: 680 }, ignoreHTTPSErrors: true });
 p.setDefaultTimeout(180000);
@@ -33,7 +34,7 @@ for (const spec of (process.env.SHOTS ?? '').split(';').filter(s => s && s.trim(
     globalThis.freezeCam = true;
   }, [Number(d), Number(h), Number(aimH ?? 1.4), Number(ax), Number(az)]);
   await p.waitForTimeout(1100);
-  await p.screenshot({ path: `/workspace/zl-${name}.png`, timeout: 180000 });
+  await p.screenshot({ path: `pr-screenshots/zl-${name}.png`, timeout: 180000 });
   console.log('  →', name);
 }
 console.log('errs:', errs.length ? errs.slice(0, 3) : 'none');
